@@ -467,6 +467,132 @@ pub fn text_to_rtf(text: &str) -> String {
     out
 }
 
+/// Basit RTF metin çıkarıcı (fonttbl/colortbl gibi başlık gruplarını atlar, Türkçe Unicode çözer)
+pub fn strip_rtf_to_text(rtf: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = rtf.chars().collect();
+    let mut i = 0;
+    let mut depth: i32 = 0;
+    let mut skip_depth: Option<i32> = None;
+
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '{' => {
+                depth += 1;
+                // {\*\..., {\fonttbl, {\colortbl, {\stylesheet, {\info gibi veri dışı grupları atla
+                if skip_depth.is_none() {
+                    let tail: String = chars[i + 1..chars.len().min(i + 20)].iter().collect();
+                    if tail.starts_with(r"\*")
+                        || tail.starts_with(r"\fonttbl")
+                        || tail.starts_with(r"\colortbl")
+                        || tail.starts_with(r"\stylesheet")
+                        || tail.starts_with(r"\info")
+                        || tail.starts_with(r"\pict")
+                    {
+                        skip_depth = Some(depth);
+                    }
+                }
+                i += 1;
+            }
+            '}' => {
+                if skip_depth == Some(depth) {
+                    skip_depth = None;
+                }
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            '\\' => {
+                i += 1;
+                if i >= chars.len() {
+                    break;
+                }
+                let next = chars[i];
+                if matches!(next, '\\' | '{' | '}') {
+                    if skip_depth.is_none() {
+                        out.push(next);
+                    }
+                    i += 1;
+                } else if next == '\'' && i + 2 < chars.len() {
+                    let hex: String = chars[i + 1..i + 3].iter().collect();
+                    if let Ok(byte) = u8::from_str_radix(&hex, 16) {
+                        if skip_depth.is_none() {
+                            let raw = [byte];
+                            let (dec, _, _) = WINDOWS_1254.decode(&raw);
+                            out.push_str(&dec);
+                        }
+                    }
+                    i += 3;
+                } else if next == '\n' || next == '\r' {
+                    if skip_depth.is_none() {
+                        out.push('\n');
+                    }
+                    i += 1;
+                } else {
+                    let start = i;
+                    while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    let word: String = chars[start..i].iter().collect();
+                    let num_start = i;
+                    if i < chars.len() && (chars[i] == '-' || chars[i].is_ascii_digit()) {
+                        i += 1;
+                        while i < chars.len() && chars[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                    let num_str: String = chars[num_start..i].iter().collect();
+                    if i < chars.len() && chars[i] == ' ' {
+                        i += 1;
+                    }
+                    if skip_depth.is_none() {
+                        match word.as_str() {
+                            "par" | "line" => out.push('\n'),
+                            "tab" => out.push('\t'),
+                            "u" => {
+                                if let Ok(code) = num_str.parse::<i32>() {
+                                    let u = if code < 0 { (code + 65536) as u32 } else { code as u32 };
+                                    if let Some(ch) = char::from_u32(u) {
+                                        out.push(ch);
+                                    }
+                                    // \uN sonrası yedek '?' karakterini atla
+                                    if i < chars.len() && chars[i] == '?' {
+                                        i += 1;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            '\r' | '\n' => i += 1,
+            _ => {
+                if skip_depth.is_none() {
+                    out.push(c);
+                }
+                i += 1;
+            }
+        }
+    }
+
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rtf_roundtrip_preserves_turkish_text() {
+        let input = "Başlık satırı\nİkinci satır: çğıöşü ÇĞIÖŞÜ";
+        let rtf = text_to_rtf(input);
+        let back = strip_rtf_to_text(&rtf);
+        assert!(back.contains("Başlık satırı"));
+        assert!(back.contains("çğıöşü ÇĞIÖŞÜ"));
+    }
+}
+
 pub fn wrap_html_page(title: &str, body_html: &str) -> String {
     format!(
         r#"<!DOCTYPE html>

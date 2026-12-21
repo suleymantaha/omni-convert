@@ -52,6 +52,10 @@ fn run_powershell_encoded(script: &str, timeout_secs: u64) -> Result<String> {
             }
         }
         if Instant::now() >= deadline {
+            let pid = child.id();
+            let mut killer = Command::new("taskkill");
+            hide_console(&mut killer);
+            let _ = killer.args(["/T", "/F", "/PID", &pid.to_string()]).status();
             let _ = child.kill();
             let _ = child.wait();
             return Err(anyhow!(
@@ -95,27 +99,45 @@ pub fn convert_with_word(
     };
 
     let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
+        r#"$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $inPath = {in_p}
 $outPath = {out_p}
+$beforePids = @([System.Diagnostics.Process]::GetProcessesByName('WINWORD') | ForEach-Object {{ $_.Id }})
 $word = $null
 $doc = $null
+$spawnedPid = $null
+$ok = $false
 try {{
   $word = New-Object -ComObject Word.Application
+  $afterPids = @([System.Diagnostics.Process]::GetProcessesByName('WINWORD') | ForEach-Object {{ $_.Id }})
+  $spawnedPid = ($afterPids | Where-Object {{ $beforePids -notcontains $_ }} | Select-Object -First 1)
   $word.Visible = $false
   $word.DisplayAlerts = 0
+  $word.AutomationSecurity = 3
+  try {{ $word.Options.ConfirmConversions = $false }} catch {{}}
   $doc = $word.Documents.Open($inPath, $false, $true, $false)
   if ({wd_fmt} -eq 17) {{
     $doc.ExportAsFixedFormat($outPath, 17)
   }} else {{
     $doc.SaveAs([ref]$outPath, [ref]{wd_fmt})
   }}
+  $ok = $true
   Write-Output 'OK'
 }} finally {{
-  if ($doc -ne $null) {{ try {{ $doc.Close($false) }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) }}
-  if ($word -ne $null) {{ try {{ $word.Quit($false) }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) }}
+  $ErrorActionPreference = 'SilentlyContinue'
+  if ($doc -ne $null) {{ try {{ $doc.Close([ref]$false) }} catch {{ try {{ $doc.Close() }} catch {{}} }}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) }}
+  if ($word -ne $null) {{ try {{ $word.Quit([ref]$false) }} catch {{ try {{ $word.Quit() }} catch {{}} }}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word) }}
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-}}"#,
+  if ($spawnedPid) {{
+    [System.Threading.Thread]::Sleep(250)
+    try {{
+      $proc = [System.Diagnostics.Process]::GetProcessById($spawnedPid)
+      if (-not $proc.HasExited) {{ $proc.Kill() }}
+    }} catch {{}}
+  }}
+}}
+if ($ok) {{ exit 0 }} else {{ exit 1 }}"#,
         in_p = ps_single_quote(&in_str),
         out_p = ps_single_quote(&out_str),
         wd_fmt = wd_fmt,
@@ -124,6 +146,15 @@ try {{
     run_powershell_encoded(&script, timeout_secs)?;
     if !output.exists() {
         return Err(anyhow!("Word çıktı dosyasını oluşturmadı: {}", output.display()));
+    }
+    // Word TXT çıktısı Windows-1254 ANSI olabilir -> UTF-8'e normalize et
+    if target == FileFormat::Txt {
+        if let Ok(bytes) = std::fs::read(output) {
+            if std::str::from_utf8(&bytes).is_err() {
+                let (decoded, _, _) = encoding_rs::WINDOWS_1254.decode(&bytes);
+                let _ = std::fs::write(output, decoded.as_bytes());
+            }
+        }
     }
     Ok(())
 }
@@ -158,13 +189,19 @@ pub fn convert_with_excel(
     };
 
     let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
+        r#"$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $inPath = {in_p}
 $outPath = {out_p}
+$beforePids = @([System.Diagnostics.Process]::GetProcessesByName('EXCEL') | ForEach-Object {{ $_.Id }})
 $xl = $null
 $wb = $null
+$spawnedPid = $null
+$ok = $false
 try {{
   $xl = New-Object -ComObject Excel.Application
+  $afterPids = @([System.Diagnostics.Process]::GetProcessesByName('EXCEL') | ForEach-Object {{ $_.Id }})
+  $spawnedPid = ($afterPids | Where-Object {{ $beforePids -notcontains $_ }} | Select-Object -First 1)
   $xl.Visible = $false
   $xl.DisplayAlerts = $false
   $xl.ScreenUpdating = $false
@@ -174,12 +211,22 @@ try {{
   }} else {{
     $wb.SaveAs($outPath, {xl_fmt})
   }}
+  $ok = $true
   Write-Output 'OK'
 }} finally {{
+  $ErrorActionPreference = 'SilentlyContinue'
   if ($wb -ne $null) {{ try {{ $wb.Close($false) }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }}
   if ($xl -ne $null) {{ try {{ $xl.Quit() }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }}
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-}}"#,
+  if ($spawnedPid) {{
+    [System.Threading.Thread]::Sleep(250)
+    try {{
+      $proc = [System.Diagnostics.Process]::GetProcessById($spawnedPid)
+      if (-not $proc.HasExited) {{ $proc.Kill() }}
+    }} catch {{}}
+  }}
+}}
+if ($ok) {{ exit 0 }} else {{ exit 1 }}"#,
         in_p = ps_single_quote(&in_str),
         out_p = ps_single_quote(&out_str),
         xl_fmt = xl_fmt,
@@ -221,21 +268,37 @@ pub fn convert_with_powerpoint(
     };
 
     let script = format!(
-        r#"$ErrorActionPreference = 'Stop'
+        r#"$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $inPath = {in_p}
 $outPath = {out_p}
+$beforePids = @([System.Diagnostics.Process]::GetProcessesByName('POWERPNT') | ForEach-Object {{ $_.Id }})
 $ppt = $null
 $pres = $null
+$spawnedPid = $null
+$ok = $false
 try {{
   $ppt = New-Object -ComObject PowerPoint.Application
+  $afterPids = @([System.Diagnostics.Process]::GetProcessesByName('POWERPNT') | ForEach-Object {{ $_.Id }})
+  $spawnedPid = ($afterPids | Where-Object {{ $beforePids -notcontains $_ }} | Select-Object -First 1)
   $pres = $ppt.Presentations.Open($inPath, 1, 0, 0)
   $pres.SaveAs($outPath, {pp_fmt})
+  $ok = $true
   Write-Output 'OK'
 }} finally {{
+  $ErrorActionPreference = 'SilentlyContinue'
   if ($pres -ne $null) {{ try {{ $pres.Close() }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($pres) }}
   if ($ppt -ne $null) {{ try {{ $ppt.Quit() }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($ppt) }}
   [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-}}"#,
+  if ($spawnedPid) {{
+    [System.Threading.Thread]::Sleep(250)
+    try {{
+      $proc = [System.Diagnostics.Process]::GetProcessById($spawnedPid)
+      if (-not $proc.HasExited) {{ $proc.Kill() }}
+    }} catch {{}}
+  }}
+}}
+if ($ok) {{ exit 0 }} else {{ exit 1 }}"#,
         in_p = ps_single_quote(&in_str),
         out_p = ps_single_quote(&out_str),
         pp_fmt = pp_fmt,

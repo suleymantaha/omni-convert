@@ -2,7 +2,8 @@ use crate::core::config::append_history;
 use crate::converters::data_formats::{
     html_to_plain_text, json_to_sheets, markdown_to_html_page, parse_structured_value,
     plain_text_to_html_page, read_csv_to_sheet, read_text_smart, sheet_to_html_page,
-    sheet_to_markdown, sheets_to_json_value, text_to_rtf, value_to_xml, write_sheet_to_csv,
+    sheet_to_markdown, sheets_to_json_value, strip_rtf_to_text, text_to_rtf, value_to_xml,
+    write_sheet_to_csv,
 };
 use crate::engines::DetectedEngines;
 use crate::engines::external::{convert_with_libreoffice, convert_with_pandoc, html_to_pdf_browser};
@@ -187,11 +188,12 @@ fn route_from_pdf(
                 let (engine, mut n) = convert_pdf_to_pptx(engines, input, &tmp_pptx, opts)?;
                 notes.append(&mut n);
                 if engines.has_powerpoint_com {
-                    convert_with_powerpoint(&tmp_pptx, &out, FileFormat::Ppt, opts.timeout_secs)?;
+                    let res = convert_with_powerpoint(&tmp_pptx, &out, FileFormat::Ppt, opts.timeout_secs);
                     let _ = std::fs::remove_file(&tmp_pptx);
+                    res?;
                     Ok((vec![out], format!("{engine} + PowerPoint COM")))
                 } else {
-                    let _ = std::fs::rename(&tmp_pptx, &out);
+                    let _ = std::fs::remove_file(&tmp_pptx);
                     Err(anyhow!("PPT (97-2003) için Microsoft PowerPoint gerekli"))
                 }
             }
@@ -199,9 +201,10 @@ fn route_from_pdf(
         FileFormat::Docx | FileFormat::Doc | FileFormat::Rtf | FileFormat::Odt => {
             let out = resolve_output_path(input, target.ext(), opts)
                 .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
-            // Önce Microsoft Word 16 yerel PDF Reflow (çok yüksek doğruluk!)
-            if opts.engine_preference != EnginePreference::PureRust && engines.has_word_com {
-                match convert_with_word(input, &out, target, opts.timeout_secs) {
+            // Word 365 COM headless PDF açılışında gizli onay penceresinde donabildiği için
+            // yalnızca kullanıcı açıkça OfficeCom seçtiğinde kısa timeout ile denenir.
+            if opts.engine_preference == EnginePreference::OfficeCom && engines.has_word_com {
+                match convert_with_word(input, &out, target, opts.timeout_secs.min(20)) {
                     Ok(()) => return Ok((vec![out], "Microsoft Word COM (Reflow)".into())),
                     Err(e) => notes.push(format!("Word COM başarısız ({e}), yedeğe geçildi")),
                 }
@@ -265,36 +268,7 @@ fn route_from_pdf(
         }
         t if t.is_image() => {
             let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("pdf");
-            let base_dir = opts
-                .output_dir
-                .clone()
-                .or_else(|| input.parent().map(PathBuf::from))
-                .unwrap_or_else(|| PathBuf::from("."));
-            let out_dir = base_dir.join(format!("{stem}_sayfalar"));
-            let tmp_dir = std::env::temp_dir().join(format!("omni_pdfimg_{}", uuid::Uuid::new_v4()));
-            let (pngs, eng) = render_pdf_to_images(
-                engines,
-                input,
-                &tmp_dir,
-                opts.dpi,
-                &opts.page_range,
-                opts.timeout_secs,
-            )?;
-            let _ = std::fs::create_dir_all(&out_dir);
-            let mut outputs = Vec::new();
-            for (i, png_path) in pngs.iter().enumerate() {
-                let target_path = out_dir.join(format!("{stem}_s{:03}.{}", i + 1, t.ext()));
-                if t == FileFormat::Png && opts.rotate_deg == 0 && !opts.grayscale && opts.resize_max_width.is_none() && opts.resize_max_height.is_none() {
-                    std::fs::copy(png_path, &target_path)?;
-                } else {
-                    let img = load_and_transform(png_path, opts)?;
-                    save_image(&img, &target_path, t, opts.jpeg_quality)?;
-                }
-                outputs.push(target_path);
-            }
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            notes.push(format!("{} sayfa → {}", outputs.len(), out_dir.display()));
-            Ok((outputs, eng))
+            render_pdf_pages_with_stem(engines, input, t, opts, notes, stem, false)
         }
         FileFormat::Txt | FileFormat::Md | FileFormat::Html | FileFormat::Json => {
             let out = resolve_output_path(input, target.ext(), opts)
@@ -382,7 +356,10 @@ fn route_from_presentation(
         if engines.libreoffice.is_some() {
             if let Some(parent) = out.parent() {
                 if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
-                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                    if lo_out != out {
+                        let _ = std::fs::rename(&lo_out, &out);
+                    }
+                    return Ok((vec![out], "LibreOffice Headless".into()));
                 }
             }
         }
@@ -405,18 +382,23 @@ fn route_from_document(
     opts: &ConversionOptions,
     notes: &mut Vec<String>,
 ) -> Result<(Vec<PathBuf>, String)> {
-    // 1. Doğrudan Word COM
-    if matches!(
-        target,
-        FileFormat::Pdf
-            | FileFormat::Docx
-            | FileFormat::Doc
-            | FileFormat::Rtf
-            | FileFormat::Odt
-            | FileFormat::Html
-            | FileFormat::Txt
-            | FileFormat::Xml
-    ) {
+    // 1. Doğrudan Word COM (DOCX/ODT -> TXT için Saf Rust çok daha hızlı ve temiz UTF-8)
+    let skip_word_for_txt = target == FileFormat::Txt
+        && matches!(src, FileFormat::Docx | FileFormat::Odt)
+        && opts.engine_preference != EnginePreference::OfficeCom;
+    if !skip_word_for_txt
+        && matches!(
+            target,
+            FileFormat::Pdf
+                | FileFormat::Docx
+                | FileFormat::Doc
+                | FileFormat::Rtf
+                | FileFormat::Odt
+                | FileFormat::Html
+                | FileFormat::Txt
+                | FileFormat::Xml
+        )
+    {
         let out = resolve_output_path(input, target.ext(), opts)
             .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
         if opts.engine_preference != EnginePreference::PureRust && engines.has_word_com {
@@ -428,27 +410,31 @@ fn route_from_document(
         if engines.libreoffice.is_some() {
             if let Some(parent) = out.parent() {
                 if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
-                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                    if lo_out != out {
+                        let _ = std::fs::rename(&lo_out, &out);
+                    }
+                    return Ok((vec![out], "LibreOffice Headless".into()));
                 }
             }
         }
     }
 
-    // 2. Belge -> PNG/JPG (önce PDF, sonra görsel!)
+    // 2. Belge -> PNG/JPG (önce PDF, sonra görsel — orijinal dosya adını korur!)
     if target.is_image() && engines.has_word_com {
+        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("belge");
         let tmp_pdf = std::env::temp_dir().join(format!("omni_doc_{}.pdf", uuid::Uuid::new_v4()));
         convert_with_word(input, &tmp_pdf, FileFormat::Pdf, opts.timeout_secs)?;
-        let res = route_from_pdf(engines, &tmp_pdf, target, opts, notes);
+        let res = render_pdf_pages_with_stem(engines, &tmp_pdf, target, opts, notes, stem, false);
         let _ = std::fs::remove_file(&tmp_pdf);
         return res;
     }
 
-    // 3. Saf Rust DOCX/ODT okuyucu
+    // 3. Saf Rust DOCX/ODT/RTF okuyucu
     let doc = match src {
         FileFormat::Docx => read_docx(input)?,
         FileFormat::Odt => read_odf_text(input)?,
         FileFormat::Rtf => {
-            let txt = html_to_plain_text(&read_text_smart(input)?);
+            let txt = strip_rtf_to_text(&read_text_smart(input)?);
             crate::converters::ooxml_reader::ExtractedDocument {
                 title: input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge").into(),
                 sections: vec![crate::converters::ooxml_reader::ExtractedSection {
@@ -488,7 +474,10 @@ fn route_from_spreadsheet(
         if engines.libreoffice.is_some() {
             if let Some(parent) = out.parent() {
                 if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
-                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                    if lo_out != out {
+                        let _ = std::fs::rename(&lo_out, &out);
+                    }
+                    return Ok((vec![out], "LibreOffice Headless".into()));
                 }
             }
         }
@@ -591,16 +580,17 @@ fn route_from_markup_or_text(
             Ok((vec![out], "Saf Rust".into()))
         }
         t if t.is_image() && src == FileFormat::Svg => {
-            // SVG -> PDF -> Görsel (Edge headless + PyMuPDF/WinRT)
+            // SVG -> PDF -> tek görsel (orijinal dosya adını korur!)
             let tmp_pdf = std::env::temp_dir().join(format!("omni_svg_{}.pdf", uuid::Uuid::new_v4()));
             let tmp_html = std::env::temp_dir().join(format!("omni_svg_{}.html", uuid::Uuid::new_v4()));
             let html = format!(
-                r#"<!DOCTYPE html><html><body style="margin:0;background:white">{text}</body></html>"#
+                r#"<!DOCTYPE html><html><body style="margin:0;background:white;display:flex;justify-content:center;align-items:center">{text}</body></html>"#
             );
             std::fs::write(&tmp_html, html)?;
-            html_to_pdf_browser(engines, &tmp_html, &tmp_pdf)?;
-            let res = route_from_pdf(engines, &tmp_pdf, t, opts, notes);
+            let pdf_res = html_to_pdf_browser(engines, &tmp_html, &tmp_pdf);
             let _ = std::fs::remove_file(&tmp_html);
+            pdf_res?;
+            let res = render_pdf_pages_with_stem(engines, &tmp_pdf, t, opts, notes, title, true);
             let _ = std::fs::remove_file(&tmp_pdf);
             res
         }
@@ -638,7 +628,13 @@ fn route_from_data(
             Ok((vec![out], "Saf Rust (serde_yaml)".into()))
         }
         FileFormat::Toml => {
-            let tv: toml::Value = serde_json::from_value(val).context("TOML yapısına uygun değil")?;
+            // TOML kök düzeyi tablo (object) gerektirir; dizi veya skaler değerleri güvenle sar
+            let normalized = match val {
+                serde_json::Value::Object(_) => val,
+                serde_json::Value::Array(_) => serde_json::json!({ "rows": val }),
+                other => serde_json::json!({ "value": other }),
+            };
+            let tv: toml::Value = serde_json::from_value(normalized).context("TOML yapısına uygun değil")?;
             std::fs::write(&out, toml::to_string_pretty(&tv)?)?;
             Ok((vec![out], "Saf Rust (toml)".into()))
         }
@@ -821,4 +817,66 @@ fn write_extracted_doc(
         }
         _ => Err(anyhow!("{} formatına dönüşüm desteklenmiyor", target.label_tr())),
     }
+}
+
+/// PDF sayfalarını görsel dosyalarına dönüştürür; orijinal dosya adını (`stem`) korur.
+fn render_pdf_pages_with_stem(
+    engines: &DetectedEngines,
+    pdf_path: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+    stem: &str,
+    prefer_single_direct: bool,
+) -> Result<(Vec<PathBuf>, String)> {
+    let base_dir = opts
+        .output_dir
+        .clone()
+        .or_else(|| pdf_path.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp_dir = std::env::temp_dir().join(format!("omni_pdfimg_{}", uuid::Uuid::new_v4()));
+    let (pngs, eng) = render_pdf_to_images(
+        engines,
+        pdf_path,
+        &tmp_dir,
+        opts.dpi,
+        &opts.page_range,
+        opts.timeout_secs,
+    )?;
+
+    let mut outputs = Vec::new();
+    let single_direct = prefer_single_direct && pngs.len() == 1;
+    let out_dir = if single_direct {
+        let _ = std::fs::create_dir_all(&base_dir);
+        base_dir
+    } else {
+        let d = base_dir.join(format!("{stem}_sayfalar"));
+        let _ = std::fs::create_dir_all(&d);
+        d
+    };
+
+    for (i, png_path) in pngs.iter().enumerate() {
+        let target_path = if single_direct {
+            out_dir.join(format!("{stem}.{}", target.ext()))
+        } else {
+            out_dir.join(format!("{stem}_s{:03}.{}", i + 1, target.ext()))
+        };
+        if target == FileFormat::Png
+            && opts.rotate_deg == 0
+            && !opts.grayscale
+            && opts.resize_max_width.is_none()
+            && opts.resize_max_height.is_none()
+        {
+            std::fs::copy(png_path, &target_path)?;
+        } else {
+            let img = load_and_transform(png_path, opts)?;
+            save_image(&img, &target_path, target, opts.jpeg_quality)?;
+        }
+        outputs.push(target_path);
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    if !single_direct {
+        notes.push(format!("{} sayfa → {}", outputs.len(), out_dir.display()));
+    }
+    Ok((outputs, eng))
 }

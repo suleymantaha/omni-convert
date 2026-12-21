@@ -46,7 +46,7 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 
 ### Seçenek 1 — Tek Tıkla Taşınabilir EXE (Önerilen)
 1. [**Releases (Sürümler)**](https://github.com/suleymantaha/omni-convert/releases/latest) sayfasına gidin.
-2. **`OmniConvert-v1.0.0-windows-x64.exe`** dosyasını indirin.
+2. **`OmniConvert-v1.0.1-windows-x64.exe`** dosyasını indirin.
 3. Çift tıklayarak doğrudan çalıştırın! *(İsteğe bağlı olarak Windows masaüstü kısayolu ve sağ tık menüsünü uygulama içindeki **Ayarlar & Motorlar** sekmesinden ekleyebilirsiniz.)*
 
 ### Seçenek 2 — PowerShell ile Hızlı Kurulum
