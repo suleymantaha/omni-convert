@@ -2,6 +2,25 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.2.0] - 2026-12-21
+
+### Eklenenler
+- **İsteğe Bağlı Yerel AI / VLM (`Qwen3-VL-8B` / Ollama — `src/engines/vlm.rs`):**
+  - Sıfır ek bağımlılık (saf Rust `std::net::TcpStream` HTTP istemcisi — `.exe` boyutu şişmez).
+  - **Varsayılan olarak kapalıdır**; **Ayarlar & Motorlar → Yerel AI / VLM** kartından isteğe bağlı etkinleştirilir.
+  - Sadece OCR değil: **yapılandırılmış fatura/belge JSON çıkarma**, **akıllı tablo (`XLSX`/`CSV`)**, **Markdown/DOCX düzen koruma**, **özetleme ve özel istem (`custom_prompt`)** desteği.
+  - **Otomatik VRAM boşaltma (`keep_alive: 0` + `VlmUnloadGuard`):** Her işlem bittiğinde (hata durumunda bile!) model ekran kartından hemen boşaltılır; ayrıca manuel **"VRAM'i Boşalt"** düğmesi ve `omni-convert vlm unload` komutu eklendi.
+  - **Otomatik güvenli yedek:** Ollama kapalıysa veya erişilemiyorsa isteğe bağlı olarak yerleşik **Windows WinRT OCR** motoruna düşer.
+  - **CLI desteği:** `--vlm`, `--vlm-model`, `--vlm-endpoint`, `--vlm-prompt`, `--vlm-keep-loaded` bayrakları ve `omni-convert vlm status|unload` alt komutu.
+
+## [1.1.1] - 2026-12-21
+
+### Güvenlik ve Bağımlılık Güncellemeleri
+- **`zip`:** `2.2.0` → **`9.10.0`** (tüm 4 Dependabot uyarısı kapatıldı — 1 kritik, 2 yüksek, 1 orta; `Cargo.lock` içinde tek `zip 9.x` kaldı).
+- **`lopdf`:** `0.34.0` → **`0.48.0`** (derin iç içe PDF nesnelerinde `stack overflow` güvenlik uyarısı kapatıldı).
+- **`calamine`:** `0.26.1` → **`0.40.0`** (`zip 9.x` tam uyumu).
+- **`rust_xlsxwriter`:** `0.79.4` → **`0.107.0`** (`zip 9.x` tam uyumu).
+
 ## [1.1.0] - 2026-12-21
 
 ### Eklenenler

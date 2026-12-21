@@ -15,6 +15,7 @@ use crate::converters::pdf_to_pptx::{convert_pdf_to_pptx, extract_pdf_text_smart
 use crate::converters::pdf_tools::images_to_pdf;
 use crate::converters::table_extract::{pdf_pages_to_sheets, structure_pages_as_markdown};
 use crate::engines::ocr::ocr_image_single;
+use crate::engines::vlm::{self, VlmUnloadGuard};
 use crate::core::types::{
     resolve_output_path, ConversionOptions, ConversionResult, EnginePreference, FileFormat,
     HistoryEntry,
@@ -221,6 +222,28 @@ fn route_from_pdf(
         FileFormat::Docx | FileFormat::Doc | FileFormat::Rtf | FileFormat::Odt => {
             let out = resolve_output_path(input, target.ext(), opts)
                 .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            // İsteğe bağlı Yerel VLM (Qwen3-VL-8B) — DOCX/RTF
+            if opts.vlm.enabled && matches!(target, FileFormat::Docx | FileFormat::Rtf) {
+                match run_vlm_on_pdf(engines, input, target, opts, notes) {
+                    Ok((pages_text, eng_label)) => {
+                        let combined = pages_text.join("\n\n---\n\n");
+                        let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge");
+                        if target == FileFormat::Docx {
+                            write_docx_from_text(&out, title, &combined)?;
+                        } else {
+                            std::fs::write(&out, text_to_rtf(&combined))?;
+                        }
+                        return Ok((vec![out], eng_label));
+                    }
+                    Err(e) => {
+                        if opts.vlm.auto_fallback_ocr {
+                            notes.push(format!("VLM atlandı ({e:#}), yerel motora geçildi"));
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
             // Word 365 COM headless PDF açılışında gizli onay penceresinde donabildiği için
             // yalnızca kullanıcı açıkça OfficeCom seçtiğinde kısa timeout ile denenir.
             if opts.engine_preference == EnginePreference::OfficeCom && engines.has_word_com {
@@ -259,6 +282,22 @@ fn route_from_pdf(
         FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
             let out = resolve_output_path(input, target.ext(), opts)
                 .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            // İsteğe bağlı Yerel VLM (Qwen3-VL-8B) — Akıllı Tablo Çıkarma
+            if opts.vlm.enabled {
+                match run_vlm_on_pdf(engines, input, target, opts, notes) {
+                    Ok((pages_text, eng_label)) => {
+                        write_vlm_table_output(&pages_text, input, &out, target, opts)?;
+                        return Ok((vec![out], eng_label));
+                    }
+                    Err(e) => {
+                        if opts.vlm.auto_fallback_ocr {
+                            notes.push(format!("VLM atlandı ({e:#}), yerel motora geçildi"));
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
             let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
             let (sheets, table_detected) = pdf_pages_to_sheets(&pages);
             if target == FileFormat::Xlsx {
@@ -281,8 +320,25 @@ fn route_from_pdf(
         FileFormat::Txt | FileFormat::Md | FileFormat::Html | FileFormat::Json => {
             let out = resolve_output_path(input, target.ext(), opts)
                 .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
-            let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
             let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
+            // İsteğe bağlı Yerel VLM (Qwen3-VL-8B) — Akıllı Analiz / JSON / Özetleme
+            if opts.vlm.enabled {
+                match run_vlm_on_pdf(engines, input, target, opts, notes) {
+                    Ok((pages_text, eng_label)) => {
+                        let content = format_vlm_doc_output(&pages_text, input, title, target)?;
+                        std::fs::write(&out, content)?;
+                        return Ok((vec![out], eng_label));
+                    }
+                    Err(e) => {
+                        if opts.vlm.auto_fallback_ocr {
+                            notes.push(format!("VLM atlandı ({e:#}), yerel motora geçildi"));
+                        } else {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
             let content = match target {
                 FileFormat::Txt => pages
                     .iter()
@@ -888,14 +944,63 @@ fn route_from_image_ocr(
     opts: &ConversionOptions,
     notes: &mut Vec<String>,
 ) -> Result<(Vec<PathBuf>, String)> {
-    if !engines.has_winrt_ocr {
-        return Err(anyhow!(
-            "Görselden metin okumak (OCR) için Windows 10/11 OCR dil paketi gerekli"
-        ));
-    }
     let out = resolve_output_path(input, target.ext(), opts)
         .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
     let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("OCR");
+
+    // 1. İsteğe bağlı Yerel VLM (Qwen3-VL-8B / Ollama) — iş bitince VRAM otomatik boşaltılır!
+    if opts.vlm.enabled {
+        let mut guard = VlmUnloadGuard::new(&opts.vlm);
+        guard.mark_used();
+        match vlm::infer_images(&opts.vlm, &[input.to_path_buf()], target, false) {
+            Ok(vlm_text) => {
+                let eng_label = format!("Yerel VLM ({})", opts.vlm.model);
+                match target {
+                    FileFormat::Txt => {
+                        std::fs::write(&out, &vlm_text)?;
+                    }
+                    FileFormat::Md => {
+                        std::fs::write(&out, &vlm_text)?;
+                    }
+                    FileFormat::Html => {
+                        std::fs::write(&out, markdown_to_html_page(&vlm_text, title))?;
+                    }
+                    FileFormat::Docx => {
+                        write_docx_from_text(&out, title, &vlm_text)?;
+                    }
+                    FileFormat::Rtf => {
+                        std::fs::write(&out, text_to_rtf(&vlm_text))?;
+                    }
+                    FileFormat::Json => {
+                        let json_out = normalize_vlm_json(&vlm_text, input, &eng_label);
+                        std::fs::write(&out, json_out)?;
+                    }
+                    FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
+                        write_vlm_table_output(&[vlm_text.clone()], input, &out, target, opts)?;
+                    }
+                    _ => return Err(anyhow!("Görsel VLM → {} desteklenmiyor", target.label_tr())),
+                }
+                notes.push(format!("{} karakter üretildi", vlm_text.chars().count()));
+                if opts.vlm.unload_after_job {
+                    notes.push("VRAM otomatik boşaltıldı".into());
+                }
+                return Ok((vec![out], eng_label));
+            }
+            Err(e) => {
+                if opts.vlm.auto_fallback_ocr {
+                    notes.push(format!("VLM atlandı ({e:#}), Yerel WinRT OCR'a geçildi"));
+                } else {
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    if !engines.has_winrt_ocr {
+        return Err(anyhow!(
+            "Görselden metin okumak (OCR) için Windows 10/11 OCR dil paketi veya etkin Qwen3-VL gerekli"
+        ));
+    }
     let text = ocr_image_single(input, None, opts.timeout_secs)?;
     let pages = vec![(1usize, text.clone())];
     let md = structure_pages_as_markdown(&pages);
@@ -947,4 +1052,140 @@ fn route_from_image_ocr(
         notes.push(format!("{} karakter okundu", text.chars().count()));
     }
     Ok((vec![out], eng_label))
+}
+
+fn run_vlm_on_pdf(
+    engines: &DetectedEngines,
+    input: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<String>, String)> {
+    let tmp_dir = std::env::temp_dir().join(format!("omni_pdfvlm_{}", uuid::Uuid::new_v4()));
+    let (pngs, _) = render_pdf_to_images(
+        engines,
+        input,
+        &tmp_dir,
+        opts.dpi.clamp(120, 220),
+        &opts.page_range,
+        opts.timeout_secs,
+    )?;
+    if pngs.is_empty() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(anyhow!("PDF sayfası görselleştirilemedi"));
+    }
+
+    let mut guard = VlmUnloadGuard::new(&opts.vlm);
+    let mut outputs = Vec::with_capacity(pngs.len());
+    for (idx, png_path) in pngs.iter().enumerate() {
+        guard.mark_used();
+        let keep_for_next = idx + 1 < pngs.len();
+        match vlm::infer_images(&opts.vlm, &[png_path.clone()], target, keep_for_next) {
+            Ok(txt) => outputs.push(txt),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Err(e);
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    notes.push(format!("{} sayfa Qwen3-VL ile işlendi", outputs.len()));
+    if opts.vlm.unload_after_job {
+        notes.push("VRAM otomatik boşaltıldı".into());
+    }
+    Ok((outputs, format!("Yerel VLM ({})", opts.vlm.model)))
+}
+
+fn normalize_vlm_json(raw: &str, input: &Path, engine: &str) -> String {
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
+        return serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| raw.to_string());
+    }
+    let wrapped = serde_json::json!({
+        "file": input.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+        "engine": engine,
+        "content": raw
+    });
+    serde_json::to_string_pretty(&wrapped).unwrap_or_else(|_| raw.to_string())
+}
+
+fn format_vlm_doc_output(
+    pages_text: &[String],
+    input: &Path,
+    title: &str,
+    target: FileFormat,
+) -> Result<String> {
+    let combined = if pages_text.len() == 1 {
+        pages_text[0].clone()
+    } else {
+        pages_text
+            .iter()
+            .enumerate()
+            .map(|(i, t)| format!("## Sayfa {}\n\n{t}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n")
+    };
+    match target {
+        FileFormat::Txt | FileFormat::Md => Ok(combined),
+        FileFormat::Html => Ok(markdown_to_html_page(&combined, title)),
+        FileFormat::Json => {
+            if pages_text.len() == 1 {
+                Ok(normalize_vlm_json(&pages_text[0], input, "Yerel VLM"))
+            } else {
+                let items: Vec<serde_json::Value> = pages_text
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| {
+                        let data = serde_json::from_str::<serde_json::Value>(t)
+                            .unwrap_or_else(|_| serde_json::Value::String(t.clone()));
+                        serde_json::json!({ "page": i + 1, "data": data })
+                    })
+                    .collect();
+                let val = serde_json::json!({
+                    "file": input.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                    "page_count": pages_text.len(),
+                    "pages": items
+                });
+                Ok(serde_json::to_string_pretty(&val)?)
+            }
+        }
+        _ => Ok(combined),
+    }
+}
+
+fn write_vlm_table_output(
+    pages_text: &[String],
+    input: &Path,
+    out: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+) -> Result<()> {
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Tablo");
+    let mut all_sheets = Vec::new();
+    for (idx, txt) in pages_text.iter().enumerate() {
+        let name = if pages_text.len() == 1 {
+            stem.to_string()
+        } else {
+            format!("Sayfa_{}", idx + 1)
+        };
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(txt) {
+            let mut sh = json_to_sheets(&val, &name);
+            all_sheets.append(&mut sh);
+        } else {
+            let (mut sh, _) = pdf_pages_to_sheets(&[(idx + 1, txt.clone())]);
+            all_sheets.append(&mut sh);
+        }
+    }
+    if all_sheets.is_empty() {
+        all_sheets.push(SheetData {
+            name: "Tablo".into(),
+            rows: vec![vec!["İçerik".into()]],
+        });
+    }
+    if target == FileFormat::Xlsx {
+        write_xlsx(out, &all_sheets)?;
+    } else {
+        let delim = if target == FileFormat::Tsv { '\t' } else { opts.csv_delimiter };
+        write_sheet_to_csv(out, &all_sheets[0], delim)?;
+    }
+    Ok(())
 }

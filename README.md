@@ -35,7 +35,7 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 ## ✨ Neden OmniConvert?
 
 - **%100 Yerel ve Gizli:** Dosyalarınız bilgisayarınızdan dışarı çıkmaz; bulut yükleme, üyelik, reklam veya dosya boyutu sınırı yoktur.
-- **Çevrimdışı Türkçe OCR (AI İhtiyacı Yok):** Windows 10/11 yerleşik OCR motoruyla ekran görüntüleri, belge fotoğrafları ve taranmış PDF'leri **sıfır kurulumla** düzenlenebilir metin, Word ve Excel'e dönüştürür.
+- **Çevrimdışı Türkçe OCR + İsteğe Bağlı Yerel AI (`Qwen3-VL-8B`):** Windows 10/11 yerleşik OCR motoru sıfır kurulumla çalışır; 12 GB VRAM'li kartı olanlar **Ayarlar → Yerel AI / VLM** bölümünden Ollama tabanlı **`qwen3-vl:8b`** modelini isteğe bağlı açıp fatura JSON çıkarma, özetleme ve özel istemler kullanabilir (iş bitince VRAM otomatik boşaltılır).
 - **Akıllı Tablo Algılama:** PDF ve görsellerdeki sütunları (`|`, sekme, `;`, çoklu boşluk) otomatik tanıyıp gerçek Excel sütunlarına ayırır.
 - **Tek Dosya, Kurulumsuz Çalışma:** `.exe` dosyasını indirip çift tıklamanız yeterlidir. Siyah CMD penceresi açılmaz.
 - **Akıllı Motor Yönlendirme:** Sistemde kurulu araçları (Microsoft Office, Python + PyMuPDF, Edge/Chrome, LibreOffice, Pandoc, Poppler) otomatik algılar; yoksa **Saf Rust çekirdeği** ile çevrimdışı çalışmaya devam eder.
@@ -48,7 +48,7 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 
 ### Seçenek 1 — Tek Tıkla Taşınabilir EXE (Önerilen)
 1. [**Releases (Sürümler)**](https://github.com/suleymantaha/omni-convert/releases/latest) sayfasına gidin.
-2. **`OmniConvert-v1.1.0-windows-x64.exe`** dosyasını indirin.
+2. **`OmniConvert-v1.2.0-windows-x64.exe`** dosyasını indirin.
 3. Çift tıklayarak doğrudan çalıştırın! *(İsteğe bağlı olarak Windows masaüstü kısayolu ve sağ tık menüsünü uygulama içindeki **Ayarlar & Motorlar** sekmesinden ekleyebilirsiniz.)*
 
 ### Seçenek 2 — PowerShell ile Hızlı Kurulum

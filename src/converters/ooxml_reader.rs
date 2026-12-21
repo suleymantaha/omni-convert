@@ -260,7 +260,10 @@ pub fn read_pptx(path: &Path) -> Result<ExtractedDocument> {
     let mut slide_names: Vec<(usize, String)> = Vec::new();
     for i in 0..zip.len() {
         if let Ok(entry) = zip.by_index(i) {
-            let name = entry.name().to_string();
+            let Ok(name_cow) = entry.name() else {
+                continue;
+            };
+            let name = name_cow.into_owned();
             if name.starts_with("ppt/slides/slide") && name.ends_with(".xml") {
                 let num_str = name
                     .trim_start_matches("ppt/slides/slide")

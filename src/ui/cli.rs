@@ -4,7 +4,9 @@ use crate::converters::pdf_tools::{compress_pdf, get_pdf_info, images_to_pdf, me
 use crate::core::router::convert_file;
 use crate::core::types::{
     human_size, ConflictPolicy, ConversionOptions, FileFormat, PdfToPptxMode, SlideAspect,
+    VlmConfig,
 };
+use crate::engines::vlm;
 use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -52,6 +54,21 @@ enum Commands {
         /// Üzerine yaz
         #[arg(long)]
         overwrite: bool,
+        /// İsteğe bağlı yerel VLM (Qwen3-VL-8B / Ollama) kullan
+        #[arg(long)]
+        vlm: bool,
+        /// Yerel VLM model adı (varsayılan: qwen3-vl:8b)
+        #[arg(long, default_value = "qwen3-vl:8b")]
+        vlm_model: String,
+        /// Ollama uç noktası (varsayılan: http://127.0.0.1:11434)
+        #[arg(long, default_value = "http://127.0.0.1:11434")]
+        vlm_endpoint: String,
+        /// Özel VLM istemi (ör. "Faturadan KDV ve toplamı JSON çıkar")
+        #[arg(long, default_value = "")]
+        vlm_prompt: String,
+        /// İş bitince modeli VRAM'de tut (varsayılan: otomatik boşalt)
+        #[arg(long)]
+        vlm_keep_loaded: bool,
     },
     /// Bir klasördeki tüm uyumlu dosyaları toplu dönüştürür
     Batch {
@@ -119,6 +136,18 @@ enum Commands {
         #[arg(long)]
         remove: bool,
     },
+    /// İsteğe bağlı yerel VLM (Ollama / Qwen3-VL-8B) durum ve VRAM yönetimi
+    Vlm {
+        /// Alt işlem: status | unload
+        #[arg(default_value = "status")]
+        action: String,
+        /// Model adı
+        #[arg(long, default_value = "qwen3-vl:8b")]
+        model: String,
+        /// Ollama uç noktası
+        #[arg(long, default_value = "http://127.0.0.1:11434")]
+        endpoint: String,
+    },
 }
 
 pub fn run_cli() -> Result<()> {
@@ -136,6 +165,11 @@ pub fn run_cli() -> Result<()> {
             aspect,
             pages,
             overwrite,
+            vlm: use_vlm,
+            vlm_model,
+            vlm_endpoint,
+            vlm_prompt,
+            vlm_keep_loaded,
         } => {
             let target = FileFormat::from_ext(&to)
                 .ok_or_else(|| anyhow!("Bilinmeyen hedef format: {to}"))?;
@@ -144,6 +178,15 @@ pub fn run_cli() -> Result<()> {
             opts.jpeg_quality = quality.clamp(10, 100);
             opts.output_dir = out;
             opts.page_range = pages;
+            opts.vlm = VlmConfig {
+                enabled: use_vlm,
+                endpoint: vlm_endpoint,
+                model: vlm_model,
+                unload_after_job: !vlm_keep_loaded,
+                auto_fallback_ocr: true,
+                custom_prompt: vlm_prompt,
+                timeout_secs: 180,
+            };
             opts.conflict_policy = if overwrite {
                 ConflictPolicy::Overwrite
             } else {
@@ -325,6 +368,45 @@ pub fn run_cli() -> Result<()> {
             } else {
                 register_context_menu()?;
                 println!("✔ Sağ tık menüsü eklendi (Explorer'da sağ tık → OmniConvert ile Dönüştür).");
+            }
+            Ok(())
+        }
+        Commands::Vlm {
+            action,
+            model,
+            endpoint,
+        } => {
+            let cfg = VlmConfig {
+                enabled: true,
+                endpoint,
+                model,
+                unload_after_job: true,
+                auto_fallback_ocr: true,
+                custom_prompt: String::new(),
+                timeout_secs: 60,
+            };
+            match action.to_ascii_lowercase().as_str() {
+                "unload" => {
+                    vlm::unload_model(&cfg)?;
+                    println!("✔ {} modeli VRAM'den boşaltıldı.", cfg.model);
+                }
+                _ => {
+                    let st = vlm::check_status(&cfg);
+                    println!("Endpoint : {}", cfg.endpoint);
+                    println!("Durum    : {}", if st.reachable { "Bağlı" } else { "Kapalı / Erişilemedi" });
+                    if let Some(e) = st.error {
+                        println!("Hata     : {e}");
+                    } else {
+                        println!("Modeller : {}", if st.models.is_empty() { "yok".into() } else { st.models.join(", ") });
+                        println!("Hedef    : {} ({})", cfg.model, if st.model_installed { "kurulu" } else { "kurulu değil" });
+                        let vram_str = if st.loaded_models.is_empty() {
+                            "boş (0 model)".into()
+                        } else {
+                            st.loaded_models.join(", ")
+                        };
+                        println!("VRAM'de  : {vram_str}");
+                    }
+                }
             }
             Ok(())
         }

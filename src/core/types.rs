@@ -524,6 +524,31 @@ impl EnginePreference {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VlmConfig {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub model: String,
+    pub unload_after_job: bool,
+    pub auto_fallback_ocr: bool,
+    pub custom_prompt: String,
+    pub timeout_secs: u64,
+}
+
+impl Default for VlmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint: "http://127.0.0.1:11434".into(),
+            model: "qwen3-vl:8b".into(),
+            unload_after_job: true,
+            auto_fallback_ocr: true,
+            custom_prompt: String::new(),
+            timeout_secs: 180,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConversionOptions {
     pub dpi: u32,
     pub jpeg_quality: u8,
@@ -545,6 +570,8 @@ pub struct ConversionOptions {
     pub max_workers: usize,
     pub keep_page_images_in_folder: bool,
     pub editable_include_background: bool,
+    #[serde(default)]
+    pub vlm: VlmConfig,
 }
 
 impl Default for ConversionOptions {
@@ -570,6 +597,7 @@ impl Default for ConversionOptions {
             max_workers: 4,
             keep_page_images_in_folder: false,
             editable_include_background: false,
+            vlm: VlmConfig::default(),
         }
     }
 }
@@ -607,6 +635,8 @@ pub struct AppConfig {
     pub watch_target: FileFormat,
     pub watch_include_subfolders: bool,
     pub recent_output_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub vlm: VlmConfig,
 }
 
 impl Default for AppConfig {
@@ -620,6 +650,7 @@ impl Default for AppConfig {
             watch_target: FileFormat::Pdf,
             watch_include_subfolders: false,
             recent_output_dirs: Vec::new(),
+            vlm: VlmConfig::default(),
         }
     }
 }

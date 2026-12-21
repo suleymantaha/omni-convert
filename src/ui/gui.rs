@@ -317,7 +317,8 @@ impl OmniApp {
         let (tx, rx) = channel();
         self.worker_rx = Some(rx);
 
-        let opts = self.config.default_options.clone();
+        let mut opts = self.config.default_options.clone();
+        opts.vlm = self.config.vlm.clone();
         let target = self.target_format;
         let engines = self.engines.clone();
         self.config.default_target = target;
@@ -621,6 +622,19 @@ impl OmniApp {
                                 "OCR (Dil paketi yok)"
                             },
                             self.engines.has_winrt_ocr,
+                            pal,
+                        );
+                        let vlm_on = self.config.vlm.enabled && self.engines.has_ollama;
+                        status_dot_row(
+                            ui,
+                            if vlm_on {
+                                "Qwen3-VL (Aktif)"
+                            } else if self.engines.has_ollama {
+                                "Qwen3-VL (Kapalı)"
+                            } else {
+                                "Qwen3-VL (Opsiyonel)"
+                            },
+                            vlm_on,
                             pal,
                         );
                     });
@@ -1793,12 +1807,14 @@ impl OmniApp {
                     let (tx, rx) = channel();
                     self.watch_rx = Some(rx);
                     self.watch_running = true;
+                    let mut watch_opts = self.config.default_options.clone();
+                    watch_opts.vlm = self.config.vlm.clone();
                     let _ = spawn_watch_folder(
                         self.config.watch_input_dir.clone().unwrap(),
                         self.config.watch_output_dir.clone().unwrap(),
                         self.config.watch_target,
                         self.config.watch_include_subfolders,
-                        self.config.default_options.clone(),
+                        watch_opts,
                         self.engines.clone(),
                         self.watch_stop.clone(),
                         tx,
@@ -1998,6 +2014,7 @@ impl OmniApp {
                 });
                 ui.add_space(10.0);
                 if primary_btn(ui, "Ayarları Kaydet", pal, Vec2::new(140.0, 34.0), true).clicked() {
+                    self.config.default_options.vlm = self.config.vlm.clone();
                     match save_config(&self.config) {
                         Ok(()) => {
                             self.settings_msg = "Ayarlar kaydedildi.".into();
@@ -2009,6 +2026,146 @@ impl OmniApp {
                         }
                     }
                 }
+            });
+
+            ui.add_space(12.0);
+
+            card(ui, pal, Margin::same(18.0), |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Yerel AI / VLM (Qwen3-VL-8B — İsteğe Bağlı)")
+                                .size(16.5)
+                                .strong()
+                                .color(pal.text),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Sadece OCR değil; yorumlama, özetleme ve faturadan yapılandırılmış JSON çıkarma (12 GB VRAM uyumlu Ollama).",
+                            )
+                            .size(12.0)
+                            .color(pal.text_muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(
+                            ui,
+                            if self.config.vlm.enabled {
+                                "Etkin"
+                            } else {
+                                "Kapalı"
+                            },
+                            if self.config.vlm.enabled {
+                                pal.success
+                            } else {
+                                pal.text_dim
+                            },
+                            if self.config.vlm.enabled {
+                                pal.success_soft
+                            } else {
+                                pal.surface_alt
+                            },
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut self.config.vlm.enabled,
+                    "Görsel & PDF dönüşümlerinde Qwen3-VL-8B (Ollama) kullan",
+                );
+                ui.checkbox(
+                    &mut self.config.vlm.unload_after_job,
+                    "İş bitince ekran kartını (VRAM) hemen boşalt (keep_alive: 0)",
+                );
+                ui.checkbox(
+                    &mut self.config.vlm.auto_fallback_ocr,
+                    "VLM kapalıysa veya hata verirse Yerel WinRT OCR'a otomatik düş",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("Sunucu:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.config.vlm.endpoint)
+                            .desired_width(220.0),
+                    );
+                    ui.add_space(12.0);
+                    ui.label("Model:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.config.vlm.model)
+                            .desired_width(160.0),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Özel İstem:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.config.vlm.custom_prompt)
+                            .hint_text("Boşsa hedefe göre otomatik (faturadan JSON / tablolu Markdown / metin)")
+                            .desired_width(ui.available_width() - 12.0),
+                    );
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if primary_btn(ui, "VLM Ayarlarını Kaydet", pal, Vec2::new(165.0, 34.0), true)
+                        .clicked()
+                    {
+                        self.config.default_options.vlm = self.config.vlm.clone();
+                        match save_config(&self.config) {
+                            Ok(()) => {
+                                self.settings_msg = "Yerel VLM ayarları kaydedildi.".into();
+                                self.settings_err = false;
+                            }
+                            Err(e) => {
+                                self.settings_msg = format!("{e:#}");
+                                self.settings_err = true;
+                            }
+                        }
+                    }
+                    if secondary_btn(ui, "Bağlantıyı Test Et", pal, Vec2::new(136.0, 34.0))
+                        .clicked()
+                    {
+                        let st = crate::engines::vlm::check_status(&self.config.vlm);
+                        self.engines.has_ollama = st.reachable;
+                        self.engines.ollama_models = st.models.clone();
+                        if !st.reachable {
+                            self.settings_msg =
+                                st.error.unwrap_or_else(|| "Ollama sunucusuna erişilemedi.".into());
+                            self.settings_err = true;
+                        } else if st.model_installed {
+                            let vram_info = if st.loaded_models.is_empty() {
+                                "VRAM boş".into()
+                            } else {
+                                format!("VRAM'de: {}", st.loaded_models.join(", "))
+                            };
+                            self.settings_msg = format!(
+                                "Bağlı · {} kurulu · {}",
+                                self.config.vlm.model, vram_info
+                            );
+                            self.settings_err = false;
+                        } else {
+                            self.settings_msg = format!(
+                                "Ollama bağlı ancak '{}' kurulu değil. Terminalde: ollama pull {}",
+                                self.config.vlm.model, self.config.vlm.model
+                            );
+                            self.settings_err = true;
+                        }
+                    }
+                    if secondary_btn(ui, "VRAM'i Boşalt", pal, Vec2::new(118.0, 34.0)).clicked() {
+                        match crate::engines::vlm::unload_model(&self.config.vlm) {
+                            Ok(()) => {
+                                self.settings_msg = format!(
+                                    "{} modeli VRAM'den boşaltıldı.",
+                                    self.config.vlm.model
+                                );
+                                self.settings_err = false;
+                            }
+                            Err(e) => {
+                                self.settings_msg = format!("VRAM boşaltılamadı: {e:#}");
+                                self.settings_err = true;
+                            }
+                        }
+                    }
+                });
             });
 
             ui.add_space(12.0);

@@ -34,6 +34,8 @@ pub struct DetectedEngines {
     pub winrt_pdf_available: bool,
     pub has_winrt_ocr: bool,
     pub ocr_languages: Vec<String>,
+    pub has_ollama: bool,
+    pub ollama_models: Vec<String>,
 }
 
 impl DetectedEngines {
@@ -96,6 +98,10 @@ impl DetectedEngines {
         e.ffmpeg = find_executable(&["ffmpeg.exe", "ffmpeg"], &[]);
         e.imagemagick = find_executable(&["magick.exe", "magick"], &[]);
         e.pdftoppm = find_executable(&["pdftoppm.exe", "pdftoppm"], &[]);
+
+        let vlm_st = crate::engines::vlm::check_status(&crate::core::types::VlmConfig::default());
+        e.has_ollama = vlm_st.reachable;
+        e.ollama_models = vlm_st.models;
 
         e
     }
@@ -188,6 +194,19 @@ impl DetectedEngines {
                 "Poppler (pdftoppm)",
                 self.pdftoppm.is_some(),
                 path_label(&self.pdftoppm),
+            ),
+            (
+                "Yerel AI / VLM (Ollama · Qwen3-VL-8B)",
+                self.has_ollama,
+                if self.has_ollama {
+                    if self.ollama_models.is_empty() {
+                        "Ollama açık (model indirilmemiş)".into()
+                    } else {
+                        format!("Hazır ({})", self.ollama_models.join(", "))
+                    }
+                } else {
+                    "Opsiyonel · Ollama kapalı/kurulu değil".into()
+                },
             ),
         ]
     }

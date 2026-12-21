@@ -131,13 +131,13 @@ pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<()> {
     let mut pages_object: Option<(ObjectId, Object)> = None;
 
     for (object_id, object) in documents_objects {
-        match object.type_name().unwrap_or("") {
-            "Catalog" => {
+        match object.type_name().unwrap_or(b"") {
+            b"Catalog" => {
                 if catalog_object.is_none() {
                     catalog_object = Some((object_id, object));
                 }
             }
-            "Pages" => {
+            b"Pages" => {
                 if let Ok(dictionary) = object.as_dict() {
                     let mut dictionary = dictionary.clone();
                     if let Some((_, ref existing)) = pages_object {
@@ -155,7 +155,7 @@ pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<()> {
                     ));
                 }
             }
-            "Page" | "Outlines" | "Outline" => {}
+            b"Page" | b"Outlines" | b"Outline" => {}
             _ => {
                 merged.objects.insert(object_id, object);
             }
