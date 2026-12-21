@@ -181,7 +181,16 @@ struct OmniApp {
     ctx_menu_registered: bool,
     settings_msg: String,
     settings_err: bool,
+    install_running: bool,
+    install_target: String,
+    install_log: String,
+    install_rx: Option<Receiver<InstallMsg>>,
     logo_tex: Option<egui::TextureHandle>,
+}
+
+enum InstallMsg {
+    Log(String),
+    Done(Result<String, String>),
 }
 
 impl OmniApp {
@@ -231,6 +240,10 @@ impl OmniApp {
             ctx_menu_registered,
             settings_msg: String::new(),
             settings_err: false,
+            install_running: false,
+            install_target: String::new(),
+            install_log: String::new(),
+            install_rx: None,
             logo_tex,
         }
     }
@@ -412,6 +425,35 @@ impl OmniApp {
                 self.watch_logs.truncate(200);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        // İsteğe bağlı motor kurulum ilerlemesini izle
+        let mut install_finished: Option<Result<String, String>> = None;
+        if let Some(ref rx) = self.install_rx {
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    InstallMsg::Log(line) => self.install_log = line,
+                    InstallMsg::Done(res) => install_finished = Some(res),
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if let Some(res) = install_finished {
+            self.install_rx = None;
+            self.install_running = false;
+            self.install_target.clear();
+            self.install_log.clear();
+            self.engines = DetectedEngines::detect();
+            match res {
+                Ok(msg) => {
+                    self.settings_msg = msg;
+                    self.settings_err = false;
+                }
+                Err(err) => {
+                    self.settings_msg = err;
+                    self.settings_err = true;
+                }
+            }
         }
     }
 
@@ -1920,6 +1962,52 @@ impl OmniApp {
         });
     }
 
+    fn start_engine_install(&mut self, ids: Vec<String>, label: String) {
+        if self.install_running || ids.is_empty() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<InstallMsg>();
+        self.install_running = true;
+        self.install_target = label;
+        self.install_log = "Kurulum hazırlanıyor...".into();
+        self.install_rx = Some(rx);
+        self.settings_err = false;
+        let model = self.config.vlm.model.clone();
+
+        std::thread::spawn(move || {
+            let mut ok_count = 0usize;
+            let mut errors = Vec::new();
+            let mut last_msg = String::new();
+            for id in ids {
+                let tx_log = tx.clone();
+                let res = crate::engines::installer::install_engine(
+                    &id,
+                    Some(model.as_str()),
+                    &move |line| {
+                        let _ = tx_log.send(InstallMsg::Log(line));
+                    },
+                );
+                match res {
+                    Ok(m) => {
+                        ok_count += 1;
+                        last_msg = m;
+                    }
+                    Err(e) => errors.push(format!("{id}: {e:#}")),
+                }
+            }
+            if errors.is_empty() {
+                let msg = if ok_count == 1 {
+                    last_msg
+                } else {
+                    format!("{ok_count} bileşen başarıyla kuruldu ve yeniden tarandı.")
+                };
+                let _ = tx.send(InstallMsg::Done(Ok(msg)));
+            } else {
+                let _ = tx.send(InstallMsg::Done(Err(errors.join(" · "))));
+            }
+        });
+    }
+
     fn draw_settings_tab(&mut self, ui: &mut egui::Ui, pal: Palette) {
         ui.label(
             RichText::new("Ayarlar & Motorlar")
@@ -1950,10 +2038,61 @@ impl OmniApp {
                             self.settings_msg = "Motorlar yeniden tarandı.".into();
                             self.settings_err = false;
                         }
+                        ui.add_space(6.0);
+                        let missing_bulk: Vec<String> = [
+                            ("libreoffice", self.engines.libreoffice.is_some()),
+                            ("pandoc", self.engines.pandoc.is_some()),
+                            ("ffmpeg", self.engines.ffmpeg.is_some()),
+                            ("imagemagick", self.engines.imagemagick.is_some()),
+                            ("poppler", self.engines.pdftoppm.is_some()),
+                        ]
+                        .into_iter()
+                        .filter(|(_, installed)| !*installed)
+                        .map(|(id, _)| id.to_string())
+                        .collect();
+                        if !missing_bulk.is_empty() {
+                            if primary_btn(
+                                ui,
+                                "Eksikleri Kur",
+                                pal,
+                                Vec2::new(118.0, 32.0),
+                                !self.install_running,
+                            )
+                            .clicked()
+                            {
+                                self.start_engine_install(
+                                    missing_bulk,
+                                    "Tüm opsiyonel araçlar".into(),
+                                );
+                            }
+                        }
                     });
                 });
+                if self.install_running {
+                    ui.add_space(8.0);
+                    Frame::none()
+                        .fill(pal.accent_soft)
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Kuruluyor: {}  —  {}",
+                                        self.install_target,
+                                        truncate_middle(&self.install_log, 64)
+                                    ))
+                                    .size(12.0)
+                                    .color(pal.accent),
+                                );
+                            });
+                        });
+                }
                 ui.add_space(10.0);
+                let mut install_click: Option<(&'static str, String)> = None;
                 for (name, ok, detail) in self.engines.summary_rows() {
+                    let row_spec_id = crate::engines::installer::spec_id_for_row_name(name);
                     ui.horizontal(|ui| {
                         pill(
                             ui,
@@ -1964,14 +2103,49 @@ impl OmniApp {
                         ui.add_space(6.0);
                         ui.label(RichText::new(name).strong().color(pal.text));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !ok {
+                                if let Some(spec_id) = row_spec_id {
+                                    let btn_label = if spec_id == "ocr" {
+                                        "Ayarları Aç"
+                                    } else if spec_id == "ollama" && self.engines.ollama_installed {
+                                        "Başlat"
+                                    } else {
+                                        "Kur"
+                                    };
+                                    if ui
+                                        .add_enabled(
+                                            !self.install_running,
+                                            egui::Button::new(
+                                                RichText::new(btn_label).size(11.0).strong(),
+                                            )
+                                            .min_size(Vec2::new(66.0, 22.0))
+                                            .rounding(Rounding::same(6.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        install_click = Some((spec_id, name.to_string()));
+                                    }
+                                    ui.add_space(8.0);
+                                }
+                            }
                             ui.label(
-                                RichText::new(truncate_middle(&detail, 46))
+                                RichText::new(truncate_middle(&detail, 42))
                                     .size(11.5)
                                     .color(pal.text_dim),
                             );
                         });
                     });
                     ui.add_space(5.0);
+                }
+                if let Some((spec_id, label)) = install_click {
+                    if spec_id == "ollama" && self.engines.ollama_installed {
+                        let _ = crate::engines::installer::try_start_ollama_service(&|_| {});
+                        self.engines = DetectedEngines::detect();
+                        self.settings_msg = "Ollama servisi başlatıldı ve motorlar tarandı.".into();
+                        self.settings_err = false;
+                    } else {
+                        self.start_engine_install(vec![spec_id.to_string()], label);
+                    }
                 }
             });
 
@@ -2163,6 +2337,32 @@ impl OmniApp {
                                 self.settings_msg = format!("VRAM boşaltılamadı: {e:#}");
                                 self.settings_err = true;
                             }
+                        }
+                    }
+                    let model_label = if self.engines.ollama_installed || self.engines.has_ollama {
+                        "Modeli İndir"
+                    } else {
+                        "Ollama Kur"
+                    };
+                    if ui
+                        .add_enabled(
+                            !self.install_running,
+                            egui::Button::new(RichText::new(model_label).size(12.5).strong())
+                                .min_size(Vec2::new(110.0, 34.0))
+                                .rounding(Rounding::same(8.0)),
+                        )
+                        .clicked()
+                    {
+                        if self.engines.ollama_installed || self.engines.has_ollama {
+                            self.start_engine_install(
+                                vec!["vlm_model".into()],
+                                self.config.vlm.model.clone(),
+                            );
+                        } else {
+                            self.start_engine_install(
+                                vec!["ollama".into()],
+                                "Ollama (Yerel AI Sunucusu)".into(),
+                            );
                         }
                     }
                 });

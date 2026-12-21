@@ -2,6 +2,19 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.3.0] - 2026-12-21
+
+### Eklenenler
+- **Tek Tıkla Opsiyonel Motor Kurulum Sistemi (`src/engines/installer.rs`):**
+  - **Ayarlar & Motorlar** sekmesinde her eksik opsiyonel motorun yanında **`Kur`** / **`Başlat`** / **`Ayarları Aç`** düğmesi ve üstte toplu **`Eksikleri Kur`** düğmesi eklendi.
+  - Arka planda `winget` ile sessiz kurulum, canlı ilerleme göstergesi ve kurulum bitince otomatik yeniden tarama.
+  - **CLI desteği:** `omni-convert install list | all | <libreoffice|pandoc|ffmpeg|imagemagick|poppler|ollama|vlm_model|ocr>`.
+  - **Yerel AI / VLM kartı:** `Ollama Kur` ve `Modeli İndir` düğmeleri eklendi.
+- **WinGet Dinamik Motor Algılama (`src/engines/detect.rs`):** Yeni kurulan araçlar (`Pandoc`, `Poppler`, `ImageMagick`, `FFmpeg`, `LibreOffice`, `Ollama`) uygulama/bilgisayar yeniden başlatılmadan anında `Aktif` olarak algılanır.
+
+### Düzeltilenler
+- **GUI'de `Windows Yerel OCR` "OCR dil paketi yok" hatası:** Konsolsuz GUI modunda PowerShell alt süreçlerine açık `Stdio::null()` stdin verildi (`src/engines/ocr.rs`, `src/engines/office_com.rs`); artık GUI ve CLI aynı anda **`en-US, tr`** OCR dillerini güvenle algılar.
+
 ## [1.2.0] - 2026-12-21
 
 ### Eklenenler

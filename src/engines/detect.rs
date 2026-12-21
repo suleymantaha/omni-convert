@@ -35,6 +35,7 @@ pub struct DetectedEngines {
     pub has_winrt_ocr: bool,
     pub ocr_languages: Vec<String>,
     pub has_ollama: bool,
+    pub ollama_installed: bool,
     pub ollama_models: Vec<String>,
 }
 
@@ -95,10 +96,14 @@ impl DetectedEngines {
             &["pandoc.exe", "pandoc"],
             &[r"C:\Program Files\Pandoc\pandoc.exe"],
         );
-        e.ffmpeg = find_executable(&["ffmpeg.exe", "ffmpeg"], &[]);
+        e.ffmpeg = find_executable(
+            &["ffmpeg.exe", "ffmpeg"],
+            &[r"C:\Program Files\ffmpeg\bin\ffmpeg.exe"],
+        );
         e.imagemagick = find_executable(&["magick.exe", "magick"], &[]);
         e.pdftoppm = find_executable(&["pdftoppm.exe", "pdftoppm"], &[]);
 
+        e.ollama_installed = crate::engines::installer::find_ollama_exe().is_some();
         let vlm_st = crate::engines::vlm::check_status(&crate::core::types::VlmConfig::default());
         e.has_ollama = vlm_st.reachable;
         e.ollama_models = vlm_st.models;
@@ -204,6 +209,8 @@ impl DetectedEngines {
                     } else {
                         format!("Hazır ({})", self.ollama_models.join(", "))
                     }
+                } else if self.ollama_installed {
+                    "Kurulu (servis kapalı)".into()
                 } else {
                     "Opsiyonel · Ollama kapalı/kurulu değil".into()
                 },
@@ -233,6 +240,49 @@ fn find_executable(names: &[&str], extra_paths: &[&str]) -> Option<PathBuf> {
                 if candidate.is_file() {
                     return Some(candidate);
                 }
+            }
+        }
+    }
+    // WinGet kurulum sonrası mevcut süreç PATH'i henüz yenilenmemiş olabilir -> WinGet klasörlerini doğrudan tara
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let links = PathBuf::from(&local).join(r"Microsoft\WinGet\Links");
+        for name in names {
+            let candidate = links.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        let pkgs = PathBuf::from(&local).join(r"Microsoft\WinGet\Packages");
+        if pkgs.is_dir() {
+            for entry in walkdir::WalkDir::new(&pkgs).max_depth(5).into_iter().filter_map(Result::ok) {
+                if entry.file_type().is_file() {
+                    let fname = entry.file_name().to_string_lossy();
+                    if names.iter().any(|n| fname.eq_ignore_ascii_case(n)) {
+                        return Some(entry.path().to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    // Program Files altında ImageMagick-* dinamik klasörünü kontrol et
+    if names.iter().any(|n| n.eq_ignore_ascii_case("magick.exe")) {
+        if let Ok(entries) = std::fs::read_dir(r"C:\Program Files") {
+            for e in entries.filter_map(Result::ok) {
+                if e.file_name().to_string_lossy().starts_with("ImageMagick") {
+                    let candidate = e.path().join("magick.exe");
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    // Kullanıcı yerel Pandoc klasörü
+    if names.iter().any(|n| n.eq_ignore_ascii_case("pandoc.exe")) {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let candidate = PathBuf::from(local).join(r"Pandoc\pandoc.exe");
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }

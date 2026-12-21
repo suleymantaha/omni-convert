@@ -119,13 +119,14 @@ pub fn infer_images(
         json!("5m")
     };
 
-    let payload = json!({
+    let mut payload = json!({
         "model": cfg.model.trim(),
         "stream": false,
         "think": false,
         "keep_alive": keep_alive,
         "options": {
-            "temperature": 0.1
+            "temperature": 0.0,
+            "num_predict": 4096
         },
         "messages": [
             {
@@ -135,6 +136,15 @@ pub fn infer_images(
             }
         ]
     });
+    if matches!(
+        target,
+        FileFormat::Json | FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv
+    ) && cfg.custom_prompt.trim().is_empty()
+    {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("format".into(), json!("json"));
+        }
+    }
 
     let body = serde_json::to_string(&payload)?;
     let resp = http_request(
@@ -173,7 +183,7 @@ fn build_prompt(cfg: &VlmConfig, target: FileFormat) -> String {
     }
     match target {
         FileFormat::Json => {
-            "Bu görseldeki/belgedeki tüm bilgileri analiz et ve SADECE geçerli UTF-8 JSON döndür (markdown kod bloğu kullanma, açıklama ekleme). Fatura/makbuz/form ise uygun alanları (belge_turu, baslik, tarih, gonderen, alici, vergi_no, belge_no, para_birimi, ara_toplam, kdv, genel_toplam, kalemler, tablolar, notlar, tam_metin) doldur; diğer belgelerde baslik, ozet, tablolar ve tam_metin alanlarını kullan."
+            "Bu belgedeki görünen bilgileri kısa ve geçerli UTF-8 JSON olarak çıkar. Olmayan alanları ekleme, açıklama yazma."
         }
         FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
             "Bu görseldeki tabloyu/verileri oku ve SADECE geçerli JSON nesne dizisi ([{\"sutun1\": \"deger1\", ...}]) olarak döndür. Başka hiçbir açıklama veya markdown kod bloğu yazma."

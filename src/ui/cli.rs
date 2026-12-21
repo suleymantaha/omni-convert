@@ -131,6 +131,15 @@ enum Commands {
     Info { path: PathBuf },
     /// Sistemde algılanan dönüşüm motorlarını listeler
     Engines,
+    /// İsteğe bağlı motorları tek komutla kurar (list | all | libreoffice | pandoc | ffmpeg | imagemagick | poppler | ollama | vlm_model | ocr)
+    Install {
+        /// Kurulacak bileşen kimliği (varsayılan: list)
+        #[arg(default_value = "list")]
+        target: String,
+        /// VLM modeli indirilirken kullanılacak model adı
+        #[arg(long, default_value = "qwen3-vl:8b")]
+        model: String,
+    },
     /// Windows Explorer sağ tık menüsüne ekler / kaldırır
     ContextMenu {
         #[arg(long)]
@@ -358,6 +367,39 @@ pub fn run_cli() -> Result<()> {
             for (name, ok, detail) in engines.summary_rows() {
                 let mark = if ok { "✔" } else { "—" };
                 println!("{mark} {name:<46} {detail}");
+            }
+            Ok(())
+        }
+        Commands::Install { target, model } => {
+            use crate::engines::installer::{install_engine, OPTIONAL_ENGINES};
+            let t = target.to_ascii_lowercase();
+            if t == "list" {
+                println!("=== Kurulabilir Opsiyonel Bileşenler ===");
+                for spec in OPTIONAL_ENGINES {
+                    let pkg = spec.winget_id.unwrap_or("özel/manuel");
+                    println!(
+                        "  {:<12} {:<30} {:<9} {}",
+                        spec.id, spec.display_name, spec.approx_size, pkg
+                    );
+                }
+                println!("\nKullanım: omni-convert install all  |  omni-convert install <kimlik>");
+                return Ok(());
+            }
+            let targets: Vec<&str> = if t == "all" {
+                OPTIONAL_ENGINES
+                    .iter()
+                    .filter(|s| s.include_in_bulk)
+                    .map(|s| s.id)
+                    .collect()
+            } else {
+                vec![t.as_str()]
+            };
+            for id in targets {
+                println!("==> Kuruluyor: {id}");
+                match install_engine(id, Some(model.as_str()), &|line| println!("    {line}")) {
+                    Ok(msg) => println!("✔ {msg}"),
+                    Err(err) => eprintln!("✖ {id}: {err:#}"),
+                }
             }
             Ok(())
         }

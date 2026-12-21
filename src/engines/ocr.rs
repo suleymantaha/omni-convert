@@ -253,7 +253,9 @@ fn run_ps_encoded(script: &str, timeout_secs: u64) -> Result<String> {
         "-EncodedCommand",
         &encoded,
     ]);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("PowerShell başlatılamadı (OCR)")?;
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(10));
