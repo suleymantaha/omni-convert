@@ -119,6 +119,22 @@ pub fn infer_images(
         json!("5m")
     };
 
+    let mut messages = vec![json!({
+        "role": "user",
+        "content": prompt,
+        "images": b64_images
+    })];
+    // Bazı Ollama qwen3-vl etiketleri (varsayılan `qwen3-vl:8b`) "thinking" modelidir
+    // ve üst seviye `think: false` alanını yok sayıp token limitini düşünmeye harcar.
+    // Boş </think> prefill mesajı, yanıt süresini ~80s→2s düzeyine indirir ve boş yanıtı önler.
+    let uses_thinking = model_has_thinking(&cfg.endpoint, &cfg.model);
+    if uses_thinking {
+        messages.push(json!({
+            "role": "assistant",
+            "content": "<think>\n</think>\n"
+        }));
+    }
+
     let mut payload = json!({
         "model": cfg.model.trim(),
         "stream": false,
@@ -128,13 +144,7 @@ pub fn infer_images(
             "temperature": 0.0,
             "num_predict": 4096
         },
-        "messages": [
-            {
-                "role": "user",
-                "content": prompt,
-                "images": b64_images
-            }
-        ]
+        "messages": messages
     });
     if matches!(
         target,
@@ -165,15 +175,46 @@ pub fn infer_images(
         .get("message")
         .and_then(|m| m.get("content"))
         .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+        .unwrap_or("");
+    let cleaned = strip_thinking_tags(content);
 
-    if content.is_empty() {
+    if cleaned.is_empty() {
         return Err(anyhow!("VLM boş yanıt döndürdü"));
     }
 
-    Ok(strip_code_fences(&content))
+    Ok(strip_code_fences(&cleaned))
+}
+
+fn model_has_thinking(endpoint: &str, model: &str) -> bool {
+    let body = json!({ "model": model.trim() }).to_string();
+    if let Ok(resp) = http_request(endpoint, "POST", "/api/show", Some(&body), 4) {
+        if let Ok(val) = serde_json::from_str::<Value>(&resp) {
+            if let Some(caps) = val.get("capabilities").and_then(|c| c.as_array()) {
+                return caps
+                    .iter()
+                    .any(|c| c.as_str().is_some_and(|s| s.eq_ignore_ascii_case("thinking")));
+            }
+        }
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    lower.contains("qwen3") && !lower.contains("instruct")
+}
+
+pub fn strip_thinking_tags(raw: &str) -> String {
+    let mut s = raw.trim();
+    while let Some(start) = s.find("<think>") {
+        if let Some(end_rel) = s[start..].find("</think>") {
+            let after = start + end_rel + "</think>".len();
+            if start == 0 {
+                s = s[after..].trim();
+                continue;
+            }
+            let combined = format!("{}{}", &s[..start], &s[after..]);
+            return combined.trim().to_string();
+        }
+        break;
+    }
+    s.to_string()
 }
 
 fn build_prompt(cfg: &VlmConfig, target: FileFormat) -> String {
@@ -375,5 +416,12 @@ mod tests {
     fn decodes_chunked_http_response() {
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
         assert_eq!(parse_http_response(raw).unwrap(), "hello world");
+    }
+
+    #[test]
+    fn strips_thinking_tags_cleanly() {
+        assert_eq!(strip_thinking_tags("<think>\nplan\n</think>\nMerhaba"), "Merhaba");
+        assert_eq!(strip_thinking_tags("önce <think>iç</think> sonra"), "önce  sonra");
+        assert_eq!(strip_thinking_tags("düz çıktı"), "düz çıktı");
     }
 }

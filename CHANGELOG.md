@@ -2,6 +2,14 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.3.1] - 2026-12-22
+
+### Düzeltilenler
+- **Yerel VLM (`qwen3-vl:8b`) boş yanıt ve yavaşlama düzeltmesi (`src/engines/vlm.rs`):**
+  - Ollama'daki varsayılan `qwen3-vl:8b` etiketi `thinking` sürümü olduğundan üst seviye `"think": false` ayarını yok sayıp token limitini düşünmeye harcıyordu (55–82 sn sonra boş yanıt → OCR yedeği).
+  - `/api/show` üzerinden `thinking` yeteneği algılanıp `assistant` prefill (`<think>\n</think>\n`) gönderilerek yanıt süresi **~2–4,7 saniyeye** indirildi ve el yazısı / buruşuk fiş çıkarımları eksiksiz hale getirildi.
+  - Güvenlik ağı olarak `strip_thinking_tags` temizleyicisi ve birim testi eklendi.
+
 ## [1.3.0] - 2026-12-21
 
 ### Eklenenler
