@@ -22,7 +22,7 @@ eframe = { version = "0.29", default-features = false, features = ["glow", "defa
 egui = "0.29"
 encoding_rs = "0.8"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif", "ico", "pnm"] }
-lopdf = "0.34"
+lopdf = "0.42"
 open = "5.3"
 pulldown-cmark = "0.12"
 quick-xml = "0.37"
@@ -35,7 +35,7 @@ serde_yaml = "0.9"
 toml = "0.8"
 uuid = { version = "1.11", features = ["v4"] }
 walkdir = "2.5"
-zip = { version = "=2.2.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = 3
