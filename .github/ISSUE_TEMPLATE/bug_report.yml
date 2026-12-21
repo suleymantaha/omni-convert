@@ -1,0 +1,49 @@
+name: "🐞 Hata Bildirimi (Bug Report)"
+description: Bir hata veya beklenmeyen davranış bildirin
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hata bildirdiğiniz için teşekkürler! Sorunu hızlı çözebilmemiz için aşağıdaki bilgileri doldurun.
+  - type: textarea
+    id: description
+    attributes:
+      label: Sorunun Açıklaması
+      description: Ne oldu ve ne olmasını bekliyordunuz?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Yeniden Üretme Adımları
+      placeholder: |
+        1. Şu dosyayı ekle (...)
+        2. Hedef formatı seç (...)
+        3. Dönüştür düğmesine bas
+    validations:
+      required: true
+  - type: input
+    id: formats
+    attributes:
+      label: Kaynak / Hedef Format ve Mod
+      placeholder: "Örn: PDF -> PPTX (Hibrit, 200 DPI)"
+  - type: input
+    id: version
+    attributes:
+      label: OmniConvert Sürümü ve Windows Sürümü
+      placeholder: "Örn: v1.0.0, Windows 11 23H2"
+    validations:
+      required: true
+  - type: dropdown
+    id: engines
+    attributes:
+      label: Kurulu İsteğe Bağlı Araçlar
+      multiple: true
+      options:
+        - Microsoft Office (Word/Excel/PowerPoint)
+        - Python + PyMuPDF
+        - LibreOffice
+        - Pandoc
+        - Hiçbiri (Saf Rust)

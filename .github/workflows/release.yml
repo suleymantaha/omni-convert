@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows EXE & Publish Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust (GNU toolchain)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Enable MinGW tools for windres icon embedding
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\msys64\mingw64\bin") {
+            "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --target x86_64-pc-windows-gnu
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Package artifacts & SHA256 checksums
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -eq "main") { $tag = "v1.0.0" }
+          New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
+
+          $exeName = "OmniConvert-$tag-windows-x64.exe"
+          $zipName = "OmniConvert-$tag-windows-x64-portable.zip"
+          Copy-Item "target/x86_64-pc-windows-gnu/release/omni-convert.exe" "dist/$exeName" -Force
+
+          Copy-Item "dist/$exeName" "dist/stage/omni-convert.exe" -Force
+          Copy-Item "README.md" "dist/stage/" -Force
+          Copy-Item "LICENSE" "dist/stage/" -Force
+          Compress-Archive -Path "dist/stage/*" -DestinationPath "dist/$zipName" -Force
+          Remove-Item "dist/stage" -Recurse -Force
+
+          @(
+            "$((Get-FileHash "dist/$exeName" -Algorithm SHA256).Hash.ToLower())  $exeName",
+            "$((Get-FileHash "dist/$zipName" -Algorithm SHA256).Hash.ToLower())  $zipName"
+          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/*.zip
+            dist/SHA256SUMS.txt

@@ -1,0 +1,24 @@
+name: "💡 Özellik veya Format Önerisi"
+description: Yeni bir dosya formatı, özellik veya arayüz iyileştirmesi önerin
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Öneri Özeti
+      description: Eklenmesini istediğiniz özelliği veya formatı kısaca açıklayın.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Kullanım Senaryosu
+      description: Bu özellik hangi işinizi kolaylaştıracak?
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: Ek Notlar / Örnekler
+      description: Varsa referans araçlar, CLI bayrak önerisi veya ekran görüntüsü.

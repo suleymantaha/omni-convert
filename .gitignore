@@ -1,0 +1,27 @@
+# Derleme çıktıları
+/target
+
+# Paketler ve yerel çıktılar
+*.exe
+*.zip
+*.tar.gz
+*.log
+*.tmp
+test_outputs/
+outputs/
+
+# Ortam ve gizli dosyalar
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
+# Editör ve işletim sistemi dosyaları
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo

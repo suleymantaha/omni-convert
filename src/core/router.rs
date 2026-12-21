@@ -1,0 +1,824 @@
+use crate::core::config::append_history;
+use crate::converters::data_formats::{
+    html_to_plain_text, json_to_sheets, markdown_to_html_page, parse_structured_value,
+    plain_text_to_html_page, read_csv_to_sheet, read_text_smart, sheet_to_html_page,
+    sheet_to_markdown, sheets_to_json_value, text_to_rtf, value_to_xml, write_sheet_to_csv,
+};
+use crate::engines::DetectedEngines;
+use crate::engines::external::{convert_with_libreoffice, convert_with_pandoc, html_to_pdf_browser};
+use crate::converters::image_ops::{convert_image, load_and_transform, save_image};
+use crate::engines::office_com::{convert_with_excel, convert_with_powerpoint, convert_with_word};
+use crate::converters::ooxml_reader::{read_docx, read_odf_text, read_pptx, read_spreadsheet, SheetData};
+use crate::converters::ooxml_writer::{text_to_slides, write_docx_from_text, write_pptx, write_xlsx, SlideSpec};
+use crate::converters::pdf_to_pptx::{convert_pdf_to_pptx, extract_pdf_text_smart, render_pdf_to_images};
+use crate::converters::pdf_tools::images_to_pdf;
+use crate::core::types::{
+    resolve_output_path, ConversionOptions, ConversionResult, EnginePreference, FileFormat,
+    HistoryEntry,
+};
+use anyhow::{anyhow, Context, Result};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub fn convert_file(
+    engines: &DetectedEngines,
+    input: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+) -> Result<ConversionResult> {
+    let start = Instant::now();
+    if !input.exists() {
+        return Err(anyhow!("Kaynak dosya bulunamadı: {}", input.display()));
+    }
+    let src = FileFormat::from_path(input)
+        .ok_or_else(|| anyhow!("Desteklenmeyen kaynak dosya uzantısı: {}", input.display()))?;
+
+    let mut notes = Vec::new();
+    let res = route_conversion(engines, input, src, target, opts, &mut notes);
+
+    let duration_ms = start.elapsed().as_millis();
+    match res {
+        Ok((outputs, engine_used)) => {
+            if opts.open_after {
+                if let Some(first) = outputs.first() {
+                    let _ = open::that(first);
+                }
+            }
+            append_history(HistoryEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                input_path: input.display().to_string(),
+                output_paths: outputs.iter().map(|p| p.display().to_string()).collect(),
+                target_format: target.ext().to_ascii_uppercase(),
+                engine_used: engine_used.clone(),
+                duration_ms,
+                success: true,
+                message: notes.join(" · "),
+            });
+            Ok(ConversionResult {
+                input: input.to_path_buf(),
+                target,
+                outputs,
+                engine_used,
+                duration_ms,
+                notes,
+            })
+        }
+        Err(err) => {
+            append_history(HistoryEntry {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                input_path: input.display().to_string(),
+                output_paths: Vec::new(),
+                target_format: target.ext().to_ascii_uppercase(),
+                engine_used: "Hata".into(),
+                duration_ms,
+                success: false,
+                message: format!("{err:#}"),
+            });
+            Err(err)
+        }
+    }
+}
+
+fn route_conversion(
+    engines: &DetectedEngines,
+    input: &Path,
+    src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    // 1. Aynı görsel formatında bile boyut/döndürme/kalite dönüşümü yapılabilir
+    if src.is_image() && target.is_image() {
+        let out = resolve_output_path(input, target.ext(), opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        convert_image(input, &out, target, opts)?;
+        return Ok((vec![out], "Saf Rust (image)".into()));
+    }
+
+    // 2. Görsel -> PDF
+    if src.is_image() && target == FileFormat::Pdf {
+        let out = resolve_output_path(input, "pdf", opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        images_to_pdf(&[input], &out, opts)?;
+        return Ok((vec![out], "Saf Rust (lopdf + image)".into()));
+    }
+
+    // 3. Görsel -> PPTX (tek slayt)
+    if src.is_image() && target == FileFormat::Pptx {
+        let out = resolve_output_path(input, "pptx", opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        let img = load_and_transform(input, opts)?;
+        let (w, h) = (img.width(), img.height());
+        let mut buf = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)?;
+        let slide = SlideSpec {
+            image_bytes: Some(buf),
+            image_ext: "png",
+            image_width_px: w,
+            image_height_px: h,
+            text_boxes: Vec::new(),
+            notes_text: String::new(),
+            source_w_pt: (w as f64 / opts.dpi.max(72) as f64) * 72.0,
+            source_h_pt: (h as f64 / opts.dpi.max(72) as f64) * 72.0,
+        };
+        write_pptx(&out, &[slide], opts.slide_aspect)?;
+        return Ok((vec![out], "Saf Rust OOXML".into()));
+    }
+
+    // 4. PDF kaynaklı dönüşümler
+    if src == FileFormat::Pdf {
+        return route_from_pdf(engines, input, target, opts, notes);
+    }
+
+    // 5. PowerPoint / Sunum kaynaklı dönüşümler
+    if src.is_ppt_like() {
+        return route_from_presentation(engines, input, src, target, opts, notes);
+    }
+
+    // 6. Word / Belge kaynaklı dönüşümler
+    if matches!(src, FileFormat::Docx | FileFormat::Doc | FileFormat::Rtf | FileFormat::Odt) {
+        return route_from_document(engines, input, src, target, opts, notes);
+    }
+
+    // 7. Excel / Tablo kaynaklı dönüşümler
+    if matches!(
+        src,
+        FileFormat::Xlsx | FileFormat::Xlsm | FileFormat::Xlsb | FileFormat::Xls | FileFormat::Ods
+    ) {
+        return route_from_spreadsheet(engines, input, src, target, opts, notes);
+    }
+
+    // 8. Markdown / HTML / TXT / SVG kaynaklı dönüşümler
+    if matches!(src, FileFormat::Md | FileFormat::Html | FileFormat::Txt | FileFormat::Svg) {
+        return route_from_markup_or_text(engines, input, src, target, opts, notes);
+    }
+
+    // 9. Veri formatları (CSV, TSV, JSON, YAML, TOML, XML)
+    if src.is_data_format() {
+        return route_from_data(engines, input, src, target, opts, notes);
+    }
+
+    Err(anyhow!(
+        "{} → {} dönüşümü şu an desteklenmiyor",
+        src.label_tr(),
+        target.label_tr()
+    ))
+}
+
+fn route_from_pdf(
+    engines: &DetectedEngines,
+    input: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    match target {
+        FileFormat::Pptx | FileFormat::Ppt => {
+            let out = resolve_output_path(input, target.ext(), opts)
+                .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            if target == FileFormat::Pptx {
+                let (engine, mut n) = convert_pdf_to_pptx(engines, input, &out, opts)?;
+                notes.append(&mut n);
+                Ok((vec![out], engine))
+            } else {
+                let tmp_pptx = std::env::temp_dir().join(format!("omni_{}.pptx", uuid::Uuid::new_v4()));
+                let (engine, mut n) = convert_pdf_to_pptx(engines, input, &tmp_pptx, opts)?;
+                notes.append(&mut n);
+                if engines.has_powerpoint_com {
+                    convert_with_powerpoint(&tmp_pptx, &out, FileFormat::Ppt, opts.timeout_secs)?;
+                    let _ = std::fs::remove_file(&tmp_pptx);
+                    Ok((vec![out], format!("{engine} + PowerPoint COM")))
+                } else {
+                    let _ = std::fs::rename(&tmp_pptx, &out);
+                    Err(anyhow!("PPT (97-2003) için Microsoft PowerPoint gerekli"))
+                }
+            }
+        }
+        FileFormat::Docx | FileFormat::Doc | FileFormat::Rtf | FileFormat::Odt => {
+            let out = resolve_output_path(input, target.ext(), opts)
+                .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            // Önce Microsoft Word 16 yerel PDF Reflow (çok yüksek doğruluk!)
+            if opts.engine_preference != EnginePreference::PureRust && engines.has_word_com {
+                match convert_with_word(input, &out, target, opts.timeout_secs) {
+                    Ok(()) => return Ok((vec![out], "Microsoft Word COM (Reflow)".into())),
+                    Err(e) => notes.push(format!("Word COM başarısız ({e}), yedeğe geçildi")),
+                }
+            }
+            if engines.libreoffice.is_some() {
+                if let Some(parent) = out.parent() {
+                    if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
+                        if lo_out != out {
+                            let _ = std::fs::rename(&lo_out, &out);
+                        }
+                        return Ok((vec![out], "LibreOffice Headless".into()));
+                    }
+                }
+            }
+            // Saf Rust / PyMuPDF metin tabanlı DOCX/RTF yedeği
+            let (pages, ext_eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
+            let combined = pages
+                .into_iter()
+                .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n");
+            let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge");
+            match target {
+                FileFormat::Docx => {
+                    write_docx_from_text(&out, title, &combined)?;
+                    notes.push("Metin tabanlı DOCX üretildi".into());
+                    Ok((vec![out], format!("{ext_eng} + Saf Rust DOCX")))
+                }
+                FileFormat::Rtf => {
+                    std::fs::write(&out, text_to_rtf(&combined))?;
+                    Ok((vec![out], format!("{ext_eng} + Saf Rust RTF")))
+                }
+                _ => Err(anyhow!("Bu hedef için Word COM veya LibreOffice gerekiyor")),
+            }
+        }
+        FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
+            let out = resolve_output_path(input, target.ext(), opts)
+                .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
+            let mut rows = vec![vec!["Sayfa".into(), "Satır".into(), "İçerik".into()]];
+            for (pnum, text) in pages {
+                for (lidx, line) in text.lines().enumerate() {
+                    let t = line.trim();
+                    if !t.is_empty() {
+                        rows.push(vec![pnum.to_string(), (lidx + 1).to_string(), t.to_string()]);
+                    }
+                }
+            }
+            let sheet = SheetData {
+                name: "PDF_Icerik".into(),
+                rows,
+            };
+            if target == FileFormat::Xlsx {
+                write_xlsx(&out, &[sheet])?;
+            } else {
+                let delim = if target == FileFormat::Tsv { '\t' } else { opts.csv_delimiter };
+                write_sheet_to_csv(&out, &sheet, delim)?;
+            }
+            notes.push("PDF satırları tablo yapısına aktarıldı".into());
+            Ok((vec![out], format!("{eng} + Saf Rust Tablo")))
+        }
+        t if t.is_image() => {
+            let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("pdf");
+            let base_dir = opts
+                .output_dir
+                .clone()
+                .or_else(|| input.parent().map(PathBuf::from))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let out_dir = base_dir.join(format!("{stem}_sayfalar"));
+            let tmp_dir = std::env::temp_dir().join(format!("omni_pdfimg_{}", uuid::Uuid::new_v4()));
+            let (pngs, eng) = render_pdf_to_images(
+                engines,
+                input,
+                &tmp_dir,
+                opts.dpi,
+                &opts.page_range,
+                opts.timeout_secs,
+            )?;
+            let _ = std::fs::create_dir_all(&out_dir);
+            let mut outputs = Vec::new();
+            for (i, png_path) in pngs.iter().enumerate() {
+                let target_path = out_dir.join(format!("{stem}_s{:03}.{}", i + 1, t.ext()));
+                if t == FileFormat::Png && opts.rotate_deg == 0 && !opts.grayscale && opts.resize_max_width.is_none() && opts.resize_max_height.is_none() {
+                    std::fs::copy(png_path, &target_path)?;
+                } else {
+                    let img = load_and_transform(png_path, opts)?;
+                    save_image(&img, &target_path, t, opts.jpeg_quality)?;
+                }
+                outputs.push(target_path);
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            notes.push(format!("{} sayfa → {}", outputs.len(), out_dir.display()));
+            Ok((outputs, eng))
+        }
+        FileFormat::Txt | FileFormat::Md | FileFormat::Html | FileFormat::Json => {
+            let out = resolve_output_path(input, target.ext(), opts)
+                .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+            let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
+            let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
+            let content = match target {
+                FileFormat::Txt => pages
+                    .iter()
+                    .map(|(n, t)| format!("=== Sayfa {n} ===\n{t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                FileFormat::Md => pages
+                    .iter()
+                    .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n---\n\n"),
+                FileFormat::Html => {
+                    let md = pages
+                        .iter()
+                        .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
+                        .collect::<Vec<_>>()
+                        .join("\n\n---\n\n");
+                    markdown_to_html_page(&md, title)
+                }
+                FileFormat::Json => {
+                    let val = serde_json::json!({
+                        "file": input.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                        "page_count": pages.len(),
+                        "pages": pages.iter().map(|(n, t)| serde_json::json!({"page": n, "text": t})).collect::<Vec<_>>()
+                    });
+                    serde_json::to_string_pretty(&val)?
+                }
+                _ => unreachable!(),
+            };
+            std::fs::write(&out, content)?;
+            Ok((vec![out], eng))
+        }
+        _ => Err(anyhow!("PDF → {} dönüşümü desteklenmiyor", target.label_tr())),
+    }
+}
+
+fn route_from_presentation(
+    engines: &DetectedEngines,
+    input: &Path,
+    src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    // Office COM veya LibreOffice ile yüksek sadakatli dönüşüm
+    if matches!(
+        target,
+        FileFormat::Pdf
+            | FileFormat::Pptx
+            | FileFormat::Ppt
+            | FileFormat::Ppsx
+            | FileFormat::Odp
+            | FileFormat::Rtf
+            | FileFormat::Png
+            | FileFormat::Jpg
+    ) {
+        let out = resolve_output_path(input, target.ext(), opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        if opts.engine_preference != EnginePreference::PureRust && engines.has_powerpoint_com {
+            match convert_with_powerpoint(input, &out, target, opts.timeout_secs) {
+                Ok(()) => {
+                    if matches!(target, FileFormat::Png | FileFormat::Jpg) {
+                        // PowerPoint SaveAs PNG/JPG aynı ada sahip bir klasöre kaydeder
+                        let dir = out.with_extension("");
+                        if dir.is_dir() {
+                            let files: Vec<PathBuf> = std::fs::read_dir(&dir)?
+                                .filter_map(|e| e.ok())
+                                .map(|e| e.path())
+                                .collect();
+                            notes.push(format!("{} slayt dışa aktarıldı", files.len()));
+                            return Ok((files, "Microsoft PowerPoint COM".into()));
+                        }
+                    }
+                    return Ok((vec![out], "Microsoft PowerPoint COM".into()));
+                }
+                Err(e) => notes.push(format!("PowerPoint COM başarısız ({e}), yedeğe geçildi")),
+            }
+        }
+        if engines.libreoffice.is_some() {
+            if let Some(parent) = out.parent() {
+                if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
+                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                }
+            }
+        }
+    }
+
+    // Saf Rust OOXML/ODF metin çıkarımı
+    let doc = match src {
+        FileFormat::Pptx | FileFormat::Ppsx => read_pptx(input)?,
+        FileFormat::Odp => read_odf_text(input)?,
+        _ => return Err(anyhow!("Eski PPT formatı için PowerPoint COM veya LibreOffice gerekli")),
+    };
+    write_extracted_doc(engines, &doc, input, target, opts, notes)
+}
+
+fn route_from_document(
+    engines: &DetectedEngines,
+    input: &Path,
+    src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    // 1. Doğrudan Word COM
+    if matches!(
+        target,
+        FileFormat::Pdf
+            | FileFormat::Docx
+            | FileFormat::Doc
+            | FileFormat::Rtf
+            | FileFormat::Odt
+            | FileFormat::Html
+            | FileFormat::Txt
+            | FileFormat::Xml
+    ) {
+        let out = resolve_output_path(input, target.ext(), opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        if opts.engine_preference != EnginePreference::PureRust && engines.has_word_com {
+            match convert_with_word(input, &out, target, opts.timeout_secs) {
+                Ok(()) => return Ok((vec![out], "Microsoft Word COM".into())),
+                Err(e) => notes.push(format!("Word COM başarısız ({e}), yedeğe geçildi")),
+            }
+        }
+        if engines.libreoffice.is_some() {
+            if let Some(parent) = out.parent() {
+                if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
+                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                }
+            }
+        }
+    }
+
+    // 2. Belge -> PNG/JPG (önce PDF, sonra görsel!)
+    if target.is_image() && engines.has_word_com {
+        let tmp_pdf = std::env::temp_dir().join(format!("omni_doc_{}.pdf", uuid::Uuid::new_v4()));
+        convert_with_word(input, &tmp_pdf, FileFormat::Pdf, opts.timeout_secs)?;
+        let res = route_from_pdf(engines, &tmp_pdf, target, opts, notes);
+        let _ = std::fs::remove_file(&tmp_pdf);
+        return res;
+    }
+
+    // 3. Saf Rust DOCX/ODT okuyucu
+    let doc = match src {
+        FileFormat::Docx => read_docx(input)?,
+        FileFormat::Odt => read_odf_text(input)?,
+        FileFormat::Rtf => {
+            let txt = html_to_plain_text(&read_text_smart(input)?);
+            crate::converters::ooxml_reader::ExtractedDocument {
+                title: input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge").into(),
+                sections: vec![crate::converters::ooxml_reader::ExtractedSection {
+                    heading: None,
+                    paragraphs: txt.lines().map(String::from).collect(),
+                    tables: Vec::new(),
+                }],
+            }
+        }
+        _ => return Err(anyhow!("Eski DOC formatı için Word COM veya LibreOffice gerekli")),
+    };
+    write_extracted_doc(engines, &doc, input, target, opts, notes)
+}
+
+fn route_from_spreadsheet(
+    engines: &DetectedEngines,
+    input: &Path,
+    _src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    // 1. Ofis formatlarına veya PDF'ye dönüşümde Excel COM tercih et (formüller & stiller korunur!)
+    if matches!(
+        target,
+        FileFormat::Pdf | FileFormat::Xls | FileFormat::Xlsm | FileFormat::Xlsb | FileFormat::Ods
+    ) || (target == FileFormat::Xlsx && opts.engine_preference == EnginePreference::OfficeCom)
+    {
+        let out = resolve_output_path(input, target.ext(), opts)
+            .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+        if opts.engine_preference != EnginePreference::PureRust && engines.has_excel_com {
+            match convert_with_excel(input, &out, target, opts.timeout_secs) {
+                Ok(()) => return Ok((vec![out], "Microsoft Excel COM".into())),
+                Err(e) => notes.push(format!("Excel COM başarısız ({e}), yedeğe geçildi")),
+            }
+        }
+        if engines.libreoffice.is_some() {
+            if let Some(parent) = out.parent() {
+                if let Ok(lo_out) = convert_with_libreoffice(engines, input, parent, target.ext()) {
+                    return Ok((vec![lo_out], "LibreOffice Headless".into()));
+                }
+            }
+        }
+    }
+
+    // 2. Saf Rust calamine ile çok hızlı okuma + dönüştürme
+    let sheets = read_spreadsheet(input)?;
+    let out = resolve_output_path(input, target.ext(), opts)
+        .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+    write_sheets_to_target(engines, &sheets, input, &out, target, opts, notes)
+}
+
+fn route_from_markup_or_text(
+    engines: &DetectedEngines,
+    input: &Path,
+    src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    let text = read_text_smart(input)?;
+    let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge");
+    let out = resolve_output_path(input, target.ext(), opts)
+        .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+
+    match target {
+        FileFormat::Html => {
+            let html = match src {
+                FileFormat::Md => markdown_to_html_page(&text, title),
+                FileFormat::Txt => plain_text_to_html_page(&text, title),
+                _ => text,
+            };
+            std::fs::write(&out, html)?;
+            Ok((vec![out], "Saf Rust".into()))
+        }
+        FileFormat::Pdf => {
+            if engines.edge_or_chrome.is_some() {
+                let tmp_html = std::env::temp_dir().join(format!("omni_{}.html", uuid::Uuid::new_v4()));
+                let html = match src {
+                    FileFormat::Md => markdown_to_html_page(&text, title),
+                    FileFormat::Txt => plain_text_to_html_page(&text, title),
+                    FileFormat::Svg => format!(
+                        r#"<!DOCTYPE html><html><body style="margin:0;display:flex;justify-content:center;align-items:center">{text}</body></html>"#
+                    ),
+                    _ => text,
+                };
+                std::fs::write(&tmp_html, html)?;
+                let res = html_to_pdf_browser(engines, &tmp_html, &out);
+                let _ = std::fs::remove_file(&tmp_html);
+                if res.is_ok() {
+                    return Ok((vec![out], "Edge/Chrome Headless".into()));
+                }
+            }
+            if engines.has_word_com && src != FileFormat::Svg {
+                convert_with_word(input, &out, FileFormat::Pdf, opts.timeout_secs)?;
+                return Ok((vec![out], "Microsoft Word COM".into()));
+            }
+            Err(anyhow!("PDF baskı motoru bulunamadı (Edge/Chrome veya Word gerekli)"))
+        }
+        FileFormat::Docx => {
+            if engines.pandoc.is_some() && src == FileFormat::Md {
+                if convert_with_pandoc(engines, input, &out).is_ok() {
+                    return Ok((vec![out], "Pandoc".into()));
+                }
+            }
+            let plain = if src == FileFormat::Html {
+                html_to_plain_text(&text)
+            } else {
+                text
+            };
+            write_docx_from_text(&out, title, &plain)?;
+            Ok((vec![out], "Saf Rust DOCX".into()))
+        }
+        FileFormat::Pptx => {
+            let plain = if src == FileFormat::Html {
+                html_to_plain_text(&text)
+            } else {
+                text
+            };
+            let slides = text_to_slides(&plain, 750);
+            write_pptx(&out, &slides, opts.slide_aspect)?;
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Rtf => {
+            let plain = if src == FileFormat::Html {
+                html_to_plain_text(&text)
+            } else {
+                text
+            };
+            std::fs::write(&out, text_to_rtf(&plain))?;
+            Ok((vec![out], "Saf Rust RTF".into()))
+        }
+        FileFormat::Txt | FileFormat::Md => {
+            let plain = if src == FileFormat::Html {
+                html_to_plain_text(&text)
+            } else {
+                text
+            };
+            std::fs::write(&out, plain)?;
+            Ok((vec![out], "Saf Rust".into()))
+        }
+        t if t.is_image() && src == FileFormat::Svg => {
+            // SVG -> PDF -> Görsel (Edge headless + PyMuPDF/WinRT)
+            let tmp_pdf = std::env::temp_dir().join(format!("omni_svg_{}.pdf", uuid::Uuid::new_v4()));
+            let tmp_html = std::env::temp_dir().join(format!("omni_svg_{}.html", uuid::Uuid::new_v4()));
+            let html = format!(
+                r#"<!DOCTYPE html><html><body style="margin:0;background:white">{text}</body></html>"#
+            );
+            std::fs::write(&tmp_html, html)?;
+            html_to_pdf_browser(engines, &tmp_html, &tmp_pdf)?;
+            let res = route_from_pdf(engines, &tmp_pdf, t, opts, notes);
+            let _ = std::fs::remove_file(&tmp_html);
+            let _ = std::fs::remove_file(&tmp_pdf);
+            res
+        }
+        _ => Err(anyhow!("{} → {} desteklenmiyor", src.label_tr(), target.label_tr())),
+    }
+}
+
+fn route_from_data(
+    engines: &DetectedEngines,
+    input: &Path,
+    src: FileFormat,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    let out = resolve_output_path(input, target.ext(), opts)
+        .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("veri");
+
+    // CSV / TSV -> sheet doğrudan
+    if matches!(src, FileFormat::Csv | FileFormat::Tsv) {
+        let hint = if src == FileFormat::Tsv { Some('\t') } else { None };
+        let sheet = read_csv_to_sheet(input, hint)?;
+        return write_sheets_to_target(engines, &[sheet], input, &out, target, opts, notes);
+    }
+
+    let val = parse_structured_value(input)?;
+    match target {
+        FileFormat::Json => {
+            std::fs::write(&out, serde_json::to_string_pretty(&val)?)?;
+            Ok((vec![out], "Saf Rust (serde_json)".into()))
+        }
+        FileFormat::Yaml => {
+            std::fs::write(&out, serde_yaml::to_string(&val)?)?;
+            Ok((vec![out], "Saf Rust (serde_yaml)".into()))
+        }
+        FileFormat::Toml => {
+            let tv: toml::Value = serde_json::from_value(val).context("TOML yapısına uygun değil")?;
+            std::fs::write(&out, toml::to_string_pretty(&tv)?)?;
+            Ok((vec![out], "Saf Rust (toml)".into()))
+        }
+        FileFormat::Xml => {
+            std::fs::write(&out, value_to_xml(&val, stem))?;
+            Ok((vec![out], "Saf Rust XML".into()))
+        }
+        FileFormat::Txt => {
+            std::fs::write(&out, serde_json::to_string_pretty(&val)?)?;
+            Ok((vec![out], "Saf Rust".into()))
+        }
+        _ => {
+            let sheets = json_to_sheets(&val, stem);
+            write_sheets_to_target(engines, &sheets, input, &out, target, opts, notes)
+        }
+    }
+}
+
+fn write_sheets_to_target(
+    engines: &DetectedEngines,
+    sheets: &[SheetData],
+    input: &Path,
+    out: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Tablo");
+    match target {
+        FileFormat::Xlsx => {
+            write_xlsx(out, sheets)?;
+            Ok((vec![out.to_path_buf()], "Saf Rust (rust_xlsxwriter)".into()))
+        }
+        FileFormat::Csv | FileFormat::Tsv => {
+            let delim = if target == FileFormat::Tsv {
+                '\t'
+            } else {
+                opts.csv_delimiter
+            };
+            if sheets.len() <= 1 {
+                if let Some(s) = sheets.first() {
+                    write_sheet_to_csv(out, s, delim)?;
+                } else {
+                    std::fs::write(out, "")?;
+                }
+                Ok((vec![out.to_path_buf()], "Saf Rust (csv)".into()))
+            } else {
+                let mut outs = Vec::new();
+                let dir = out.parent().unwrap_or_else(|| Path::new("."));
+                for s in sheets {
+                    let safe: String = s
+                        .name
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                        .collect();
+                    let p = dir.join(format!("{title}_{safe}.{}", target.ext()));
+                    write_sheet_to_csv(&p, s, delim)?;
+                    outs.push(p);
+                }
+                notes.push(format!("{} sayfa ayrı dosyalara aktarıldı", outs.len()));
+                Ok((outs, "Saf Rust (csv)".into()))
+            }
+        }
+        FileFormat::Json => {
+            let v = sheets_to_json_value(sheets);
+            std::fs::write(out, serde_json::to_string_pretty(&v)?)?;
+            Ok((vec![out.to_path_buf()], "Saf Rust (serde_json)".into()))
+        }
+        FileFormat::Yaml => {
+            let v = sheets_to_json_value(sheets);
+            std::fs::write(out, serde_yaml::to_string(&v)?)?;
+            Ok((vec![out.to_path_buf()], "Saf Rust (serde_yaml)".into()))
+        }
+        FileFormat::Toml => {
+            let v = sheets_to_json_value(sheets);
+            let wrapped = serde_json::json!({ "rows": v });
+            let tv: toml::Value = serde_json::from_value(wrapped)?;
+            std::fs::write(out, toml::to_string_pretty(&tv)?)?;
+            Ok((vec![out.to_path_buf()], "Saf Rust (toml)".into()))
+        }
+        FileFormat::Xml => {
+            let v = sheets_to_json_value(sheets);
+            std::fs::write(out, value_to_xml(&v, title))?;
+            Ok((vec![out.to_path_buf()], "Saf Rust XML".into()))
+        }
+        FileFormat::Html => {
+            std::fs::write(out, sheet_to_html_page(sheets, title))?;
+            Ok((vec![out.to_path_buf()], "Saf Rust HTML".into()))
+        }
+        FileFormat::Md => {
+            std::fs::write(out, sheet_to_markdown(sheets))?;
+            Ok((vec![out.to_path_buf()], "Saf Rust Markdown".into()))
+        }
+        FileFormat::Txt => {
+            let mut txt = String::new();
+            for s in sheets {
+                txt.push_str(&format!("=== {} ===\n", s.name));
+                for r in &s.rows {
+                    txt.push_str(&r.join("\t"));
+                    txt.push('\n');
+                }
+                txt.push('\n');
+            }
+            std::fs::write(out, txt)?;
+            Ok((vec![out.to_path_buf()], "Saf Rust".into()))
+        }
+        FileFormat::Docx => {
+            write_docx_from_text(out, title, &sheet_to_markdown(sheets))?;
+            Ok((vec![out.to_path_buf()], "Saf Rust DOCX".into()))
+        }
+        FileFormat::Pdf => {
+            let html = sheet_to_html_page(sheets, title);
+            let tmp = std::env::temp_dir().join(format!("omni_tbl_{}.html", uuid::Uuid::new_v4()));
+            std::fs::write(&tmp, html)?;
+            let res = html_to_pdf_browser(engines, &tmp, out);
+            let _ = std::fs::remove_file(&tmp);
+            res?;
+            Ok((vec![out.to_path_buf()], "Edge/Chrome Headless".into()))
+        }
+        _ => Err(anyhow!("Tablo → {} dönüşümü desteklenmiyor", target.label_tr())),
+    }
+}
+
+fn write_extracted_doc(
+    engines: &DetectedEngines,
+    doc: &crate::converters::ooxml_reader::ExtractedDocument,
+    input: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    let out = resolve_output_path(input, target.ext(), opts)
+        .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+    match target {
+        FileFormat::Txt => {
+            std::fs::write(&out, doc.to_plain_text())?;
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Md => {
+            std::fs::write(&out, doc.to_markdown())?;
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Html => {
+            std::fs::write(&out, markdown_to_html_page(&doc.to_markdown(), &doc.title))?;
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Json => {
+            let val = serde_json::json!({
+                "title": doc.title,
+                "sections": doc.sections.iter().map(|s| serde_json::json!({
+                    "heading": s.heading,
+                    "paragraphs": s.paragraphs,
+                    "tables": s.tables,
+                })).collect::<Vec<_>>()
+            });
+            std::fs::write(&out, serde_json::to_string_pretty(&val)?)?;
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Pptx => {
+            let slides = text_to_slides(&doc.to_markdown(), 750);
+            write_pptx(&out, &slides, opts.slide_aspect)?;
+            notes.push("Belge içeriği başlıklara göre slaytlara bölündü".into());
+            Ok((vec![out], "Saf Rust OOXML".into()))
+        }
+        FileFormat::Pdf => {
+            let tmp = std::env::temp_dir().join(format!("omni_ex_{}.html", uuid::Uuid::new_v4()));
+            std::fs::write(&tmp, markdown_to_html_page(&doc.to_markdown(), &doc.title))?;
+            let res = html_to_pdf_browser(engines, &tmp, &out);
+            let _ = std::fs::remove_file(&tmp);
+            res?;
+            Ok((vec![out], "Edge/Chrome Headless".into()))
+        }
+        FileFormat::Docx => {
+            write_docx_from_text(&out, &doc.title, &doc.to_markdown())?;
+            Ok((vec![out], "Saf Rust DOCX".into()))
+        }
+        FileFormat::Rtf => {
+            std::fs::write(&out, text_to_rtf(&doc.to_plain_text()))?;
+            Ok((vec![out], "Saf Rust RTF".into()))
+        }
+        _ => Err(anyhow!("{} formatına dönüşüm desteklenmiyor", target.label_tr())),
+    }
+}

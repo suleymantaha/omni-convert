@@ -1,0 +1,332 @@
+use crate::core::context_menu::{register_context_menu, unregister_context_menu};
+use crate::engines::DetectedEngines;
+use crate::converters::pdf_tools::{compress_pdf, get_pdf_info, images_to_pdf, merge_pdfs, rotate_pdf, split_pdf};
+use crate::core::router::convert_file;
+use crate::core::types::{
+    human_size, ConflictPolicy, ConversionOptions, FileFormat, PdfToPptxMode, SlideAspect,
+};
+use anyhow::{anyhow, Result};
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+use walkdir::WalkDir;
+
+#[derive(Parser)]
+#[command(
+    name = "omni-convert",
+    version,
+    about = "OmniConvert — Ofis, PDF, Görsel ve Veri Dönüştürücü (Türkçe)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Tek veya birden fazla dosyayı dönüştürür
+    Convert {
+        /// Kaynak dosya yolları
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Hedef format (pdf, pptx, docx, xlsx, png, jpg, csv, json, md, html...)
+        #[arg(long, short = 't')]
+        to: String,
+        /// Çıktı klasörü (boşsa kaynak dosyanın yanına)
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+        /// DPI çözünürlüğü (72-600)
+        #[arg(long, default_value_t = 200)]
+        dpi: u32,
+        /// JPG kalitesi (10-100)
+        #[arg(long, default_value_t = 90)]
+        quality: u8,
+        /// PDF -> PPTX modu: exact | hybrid | editable
+        #[arg(long, default_value = "hybrid")]
+        pptx_mode: String,
+        /// Slayt oranı: auto | 16:9 | 4:3
+        #[arg(long, default_value = "auto")]
+        aspect: String,
+        /// Sayfa aralığı (ör. 1-3,5)
+        #[arg(long, default_value = "")]
+        pages: String,
+        /// Üzerine yaz
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// Bir klasördeki tüm uyumlu dosyaları toplu dönüştürür
+    Batch {
+        /// Kaynak klasör
+        input_dir: PathBuf,
+        /// Hedef format
+        #[arg(long, short = 't')]
+        to: String,
+        /// Çıktı klasörü
+        #[arg(long, short = 'o')]
+        out: Option<PathBuf>,
+        /// Alt klasörleri de tara
+        #[arg(long, short = 'r')]
+        recursive: bool,
+        /// DPI
+        #[arg(long, default_value_t = 200)]
+        dpi: u32,
+    },
+    /// Birden fazla PDF dosyasını birleştirir
+    MergePdf {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+    },
+    /// PDF dosyasından seçili sayfaları ayırır
+    SplitPdf {
+        input: PathBuf,
+        #[arg(long)]
+        pages: String,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+    },
+    /// PDF sayfalarını döndürür (90, 180, 270)
+    RotatePdf {
+        input: PathBuf,
+        #[arg(long, default_value_t = 90)]
+        deg: i64,
+        #[arg(long, default_value = "")]
+        pages: String,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+    },
+    /// PDF dosyasını sıkıştırarak yeniden kaydeder
+    CompressPdf {
+        input: PathBuf,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+    },
+    /// Görselleri tek bir PDF belgesinde birleştirir
+    ImagesToPdf {
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        #[arg(long, short = 'o')]
+        out: PathBuf,
+        #[arg(long, default_value_t = 90)]
+        quality: u8,
+    },
+    /// Dosya veya PDF bilgisi gösterir
+    Info { path: PathBuf },
+    /// Sistemde algılanan dönüşüm motorlarını listeler
+    Engines,
+    /// Windows Explorer sağ tık menüsüne ekler / kaldırır
+    ContextMenu {
+        #[arg(long)]
+        remove: bool,
+    },
+}
+
+pub fn run_cli() -> Result<()> {
+    let cli = Cli::parse();
+    let engines = DetectedEngines::detect();
+
+    match cli.command {
+        Commands::Convert {
+            inputs,
+            to,
+            out,
+            dpi,
+            quality,
+            pptx_mode,
+            aspect,
+            pages,
+            overwrite,
+        } => {
+            let target = FileFormat::from_ext(&to)
+                .ok_or_else(|| anyhow!("Bilinmeyen hedef format: {to}"))?;
+            let mut opts = ConversionOptions::default();
+            opts.dpi = dpi.clamp(72, 600);
+            opts.jpeg_quality = quality.clamp(10, 100);
+            opts.output_dir = out;
+            opts.page_range = pages;
+            opts.conflict_policy = if overwrite {
+                ConflictPolicy::Overwrite
+            } else {
+                ConflictPolicy::Rename
+            };
+            opts.pdf_to_pptx_mode = match pptx_mode.to_ascii_lowercase().as_str() {
+                "exact" | "image" => PdfToPptxMode::ImageExact,
+                "editable" | "text" => PdfToPptxMode::EditableText,
+                _ => PdfToPptxMode::HybridWithNotes,
+            };
+            opts.slide_aspect = match aspect.as_str() {
+                "16:9" | "wide" => SlideAspect::Widescreen16x9,
+                "4:3" | "std" => SlideAspect::Standard4x3,
+                _ => SlideAspect::Auto,
+            };
+
+            let mut failed = 0usize;
+            for input in inputs {
+                match convert_file(&engines, &input, target, &opts) {
+                    Ok(res) => {
+                        println!(
+                            "✔ {} → {} [{} · {} ms]",
+                            input.display(),
+                            res.outputs
+                                .iter()
+                                .map(|p| p.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            res.engine_used,
+                            res.duration_ms
+                        );
+                        for note in res.notes {
+                            println!("  ℹ {note}");
+                        }
+                    }
+                    Err(err) => {
+                        failed += 1;
+                        eprintln!("✖ {} → HATA: {err:#}", input.display());
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(anyhow!("{failed} dosya dönüştürülemedi"));
+            }
+            Ok(())
+        }
+        Commands::Batch {
+            input_dir,
+            to,
+            out,
+            recursive,
+            dpi,
+        } => {
+            let target = FileFormat::from_ext(&to)
+                .ok_or_else(|| anyhow!("Bilinmeyen hedef format: {to}"))?;
+            let mut opts = ConversionOptions::default();
+            opts.dpi = dpi.clamp(72, 600);
+            opts.output_dir = out;
+
+            let files: Vec<PathBuf> = if recursive {
+                WalkDir::new(&input_dir)
+                    .into_iter()
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_file())
+                    .map(|e| e.into_path())
+                    .collect()
+            } else {
+                std::fs::read_dir(&input_dir)?
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect()
+            };
+
+            let mut ok_count = 0usize;
+            let mut err_count = 0usize;
+            for f in files {
+                if let Some(src) = FileFormat::from_path(&f) {
+                    if src == target {
+                        continue;
+                    }
+                    match convert_file(&engines, &f, target, &opts) {
+                        Ok(res) => {
+                            ok_count += 1;
+                            println!("✔ {} [{}]", f.display(), res.engine_used);
+                        }
+                        Err(e) => {
+                            err_count += 1;
+                            eprintln!("✖ {}: {e:#}", f.display());
+                        }
+                    }
+                }
+            }
+            println!("Özet: {ok_count} başarılı, {err_count} hata");
+            Ok(())
+        }
+        Commands::MergePdf { inputs, out } => {
+            let refs: Vec<&std::path::Path> = inputs.iter().map(|p| p.as_path()).collect();
+            merge_pdfs(&refs, &out)?;
+            println!("✔ {} PDF birleştirildi → {}", refs.len(), out.display());
+            Ok(())
+        }
+        Commands::SplitPdf { input, pages, out } => {
+            let count = split_pdf(&input, &pages, &out)?;
+            println!("✔ {count} sayfa çıkarıldı → {}", out.display());
+            Ok(())
+        }
+        Commands::RotatePdf {
+            input,
+            deg,
+            pages,
+            out,
+        } => {
+            let count = rotate_pdf(&input, deg, &pages, &out)?;
+            println!("✔ {count} sayfa {deg}° döndürüldü → {}", out.display());
+            Ok(())
+        }
+        Commands::CompressPdf { input, out } => {
+            let before = std::fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
+            compress_pdf(&input, &out)?;
+            let after = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            println!(
+                "✔ Sıkıştırıldı: {} → {} ({})",
+                human_size(before),
+                human_size(after),
+                out.display()
+            );
+            Ok(())
+        }
+        Commands::ImagesToPdf {
+            inputs,
+            out,
+            quality,
+        } => {
+            let mut opts = ConversionOptions::default();
+            opts.jpeg_quality = quality.clamp(10, 100);
+            let refs: Vec<&std::path::Path> = inputs.iter().map(|p| p.as_path()).collect();
+            images_to_pdf(&refs, &out, &opts)?;
+            println!("✔ {} görsel tek PDF yapıldı → {}", refs.len(), out.display());
+            Ok(())
+        }
+        Commands::Info { path } => {
+            let meta = std::fs::metadata(&path)?;
+            println!("Dosya : {}", path.display());
+            println!("Boyut : {}", human_size(meta.len()));
+            if let Some(fmt) = FileFormat::from_path(&path) {
+                println!("Format: {}", fmt.label_tr());
+            }
+            if FileFormat::from_path(&path) == Some(FileFormat::Pdf) {
+                let info = get_pdf_info(&path)?;
+                println!("PDF v : {}", info.version);
+                println!("Sayfa : {}", info.pages);
+                println!(
+                    "Boyut : {:.1} x {:.1} pt",
+                    info.first_page_pt.0, info.first_page_pt.1
+                );
+                if !info.title.is_empty() {
+                    println!("Başlık: {}", info.title);
+                }
+                if !info.author.is_empty() {
+                    println!("Yazar : {}", info.author);
+                }
+                println!("Şifreli: {}", if info.encrypted { "Evet" } else { "Hayır" });
+            }
+            Ok(())
+        }
+        Commands::Engines => {
+            println!("=== Algılanan Dönüşüm Motorları ===");
+            for (name, ok, detail) in engines.summary_rows() {
+                let mark = if ok { "✔" } else { "—" };
+                println!("{mark} {name:<46} {detail}");
+            }
+            Ok(())
+        }
+        Commands::ContextMenu { remove } => {
+            if remove {
+                unregister_context_menu()?;
+                println!("✔ Sağ tık menüsü kaldırıldı.");
+            } else {
+                register_context_menu()?;
+                println!("✔ Sağ tık menüsü eklendi (Explorer'da sağ tık → OmniConvert ile Dönüştür).");
+            }
+            Ok(())
+        }
+    }
+}
