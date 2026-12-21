@@ -35,6 +35,8 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 ## ✨ Neden OmniConvert?
 
 - **%100 Yerel ve Gizli:** Dosyalarınız bilgisayarınızdan dışarı çıkmaz; bulut yükleme, üyelik, reklam veya dosya boyutu sınırı yoktur.
+- **Çevrimdışı Türkçe OCR (AI İhtiyacı Yok):** Windows 10/11 yerleşik OCR motoruyla ekran görüntüleri, belge fotoğrafları ve taranmış PDF'leri **sıfır kurulumla** düzenlenebilir metin, Word ve Excel'e dönüştürür.
+- **Akıllı Tablo Algılama:** PDF ve görsellerdeki sütunları (`|`, sekme, `;`, çoklu boşluk) otomatik tanıyıp gerçek Excel sütunlarına ayırır.
 - **Tek Dosya, Kurulumsuz Çalışma:** `.exe` dosyasını indirip çift tıklamanız yeterlidir. Siyah CMD penceresi açılmaz.
 - **Akıllı Motor Yönlendirme:** Sistemde kurulu araçları (Microsoft Office, Python + PyMuPDF, Edge/Chrome, LibreOffice, Pandoc, Poppler) otomatik algılar; yoksa **Saf Rust çekirdeği** ile çevrimdışı çalışmaya devam eder.
 - **Hem GUI Hem CLI:** Günlük kullanım için modern sürükle-bırak arayüz, otomasyon için tam donanımlı komut satırı.
@@ -46,7 +48,7 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 
 ### Seçenek 1 — Tek Tıkla Taşınabilir EXE (Önerilen)
 1. [**Releases (Sürümler)**](https://github.com/suleymantaha/omni-convert/releases/latest) sayfasına gidin.
-2. **`OmniConvert-v1.0.1-windows-x64.exe`** dosyasını indirin.
+2. **`OmniConvert-v1.1.0-windows-x64.exe`** dosyasını indirin.
 3. Çift tıklayarak doğrudan çalıştırın! *(İsteğe bağlı olarak Windows masaüstü kısayolu ve sağ tık menüsünü uygulama içindeki **Ayarlar & Motorlar** sekmesinden ekleyebilirsiniz.)*
 
 ### Seçenek 2 — PowerShell ile Hızlı Kurulum
@@ -82,7 +84,7 @@ irm https://raw.githubusercontent.com/suleymantaha/omni-convert/main/scripts/ins
 | **Word** (`DOCX`, `DOC`, `RTF`, `ODT`) | PDF, DOCX, DOC, RTF, ODT, HTML, MD, TXT, PPTX, PNG, JSON |
 | **PowerPoint** (`PPTX`, `PPT`, `PPSX`, `ODP`) | PDF, PPTX, PPT, PPSX, ODP, PNG, JPG, RTF, MD, HTML, TXT, JSON |
 | **Excel** (`XLSX`, `XLSM`, `XLSB`, `XLS`, `ODS`) | PDF, XLSX, XLSM, XLS, ODS, CSV, TSV, JSON, YAML, TOML, XML, HTML, MD, TXT, DOCX |
-| **Görseller** (`PNG`, `JPG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) | Birbirine (boyut, döndürme, gri tonlama, kalite), PDF, PPTX |
+| **Görseller** (`PNG`, `JPG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) | Birbirine (boyut, döndürme, gri tonlama, kalite), PDF, PPTX + **OCR ile `TXT`, `MD`, `DOCX`, `XLSX`, `HTML`, `JSON`** |
 | **SVG** | PDF, PNG, JPG, HTML, TXT |
 | **Markdown / HTML / TXT** | PDF, DOCX, PPTX, HTML, MD, RTF, TXT |
 | **Veri** (`CSV`, `TSV`, `JSON`, `YAML`, `TOML`, `XML`) | Birbirine, XLSX, HTML, MD, PDF, DOCX |
@@ -179,8 +181,9 @@ cargo build --release
 
 ## 🗺 Yol Haritası
 
+- [x] **OCR desteği** (taranmış PDF ve görseller → çevrimdışı Türkçe OCR)
+- [x] **Akıllı tablo sütun algılama** (`PDF / Görsel OCR → XLSX / CSV`)
 - [ ] Çok dilli arayüz (Türkçe / İngilizce geçişi)
-- [ ] OCR desteği (taranmış PDF → aranabilir PDF / metin)
 - [ ] Ses & video dönüşüm modülü (FFmpeg entegrasyonu)
 - [ ] Linux ve macOS derleme paketleri
 - [ ] `winget` paket deposu kaydı

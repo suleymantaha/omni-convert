@@ -93,6 +93,13 @@ pub const PRESETS: &[ConversionPreset] = &[
         },
     },
     ConversionPreset {
+        id: "img_ocr_txt",
+        name: "Görsel → Metin (Türkçe OCR)",
+        description: "Ekran görüntüsü ve taranmış görsellerdeki yazıları çevrimdışı okur",
+        target: FileFormat::Txt,
+        apply: |_| {},
+    },
+    ConversionPreset {
         id: "web_jpg",
         name: "Görseller → JPG (Sıkıştırılmış)",
         description: "Web için optimize edilmiş %82 kalite JPG çıktısı",

@@ -13,6 +13,8 @@ use crate::converters::ooxml_reader::{read_docx, read_odf_text, read_pptx, read_
 use crate::converters::ooxml_writer::{text_to_slides, write_docx_from_text, write_pptx, write_xlsx, SlideSpec};
 use crate::converters::pdf_to_pptx::{convert_pdf_to_pptx, extract_pdf_text_smart, render_pdf_to_images};
 use crate::converters::pdf_tools::images_to_pdf;
+use crate::converters::table_extract::{pdf_pages_to_sheets, structure_pages_as_markdown};
+use crate::engines::ocr::ocr_image_single;
 use crate::core::types::{
     resolve_output_path, ConversionOptions, ConversionResult, EnginePreference, FileFormat,
     HistoryEntry,
@@ -128,6 +130,24 @@ fn route_conversion(
         return Ok((vec![out], "Saf Rust OOXML".into()));
     }
 
+    // 3b. Görsel -> Metin / Belge / Tablo (Çevrimdışı Windows Yerel OCR!)
+    if src.is_image()
+        && matches!(
+            target,
+            FileFormat::Txt
+                | FileFormat::Md
+                | FileFormat::Html
+                | FileFormat::Docx
+                | FileFormat::Rtf
+                | FileFormat::Json
+                | FileFormat::Xlsx
+                | FileFormat::Csv
+                | FileFormat::Tsv
+        )
+    {
+        return route_from_image_ocr(engines, input, target, opts, notes);
+    }
+
     // 4. PDF kaynaklı dönüşümler
     if src == FileFormat::Pdf {
         return route_from_pdf(engines, input, target, opts, notes);
@@ -219,18 +239,14 @@ fn route_from_pdf(
                     }
                 }
             }
-            // Saf Rust / PyMuPDF metin tabanlı DOCX/RTF yedeği
+            // Saf Rust / PyMuPDF / OCR akıllı yapılandırılmış DOCX/RTF yedeği
             let (pages, ext_eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
-            let combined = pages
-                .into_iter()
-                .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
-                .collect::<Vec<_>>()
-                .join("\n\n---\n\n");
+            let combined = structure_pages_as_markdown(&pages);
             let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("Belge");
             match target {
                 FileFormat::Docx => {
                     write_docx_from_text(&out, title, &combined)?;
-                    notes.push("Metin tabanlı DOCX üretildi".into());
+                    notes.push("Metin tabanlı akıllı DOCX üretildi".into());
                     Ok((vec![out], format!("{ext_eng} + Saf Rust DOCX")))
                 }
                 FileFormat::Rtf => {
@@ -244,27 +260,19 @@ fn route_from_pdf(
             let out = resolve_output_path(input, target.ext(), opts)
                 .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
             let (pages, eng) = extract_pdf_text_smart(engines, input, &opts.page_range)?;
-            let mut rows = vec![vec!["Sayfa".into(), "Satır".into(), "İçerik".into()]];
-            for (pnum, text) in pages {
-                for (lidx, line) in text.lines().enumerate() {
-                    let t = line.trim();
-                    if !t.is_empty() {
-                        rows.push(vec![pnum.to_string(), (lidx + 1).to_string(), t.to_string()]);
-                    }
-                }
-            }
-            let sheet = SheetData {
-                name: "PDF_Icerik".into(),
-                rows,
-            };
+            let (sheets, table_detected) = pdf_pages_to_sheets(&pages);
             if target == FileFormat::Xlsx {
-                write_xlsx(&out, &[sheet])?;
+                write_xlsx(&out, &sheets)?;
             } else {
                 let delim = if target == FileFormat::Tsv { '\t' } else { opts.csv_delimiter };
-                write_sheet_to_csv(&out, &sheet, delim)?;
+                write_sheet_to_csv(&out, &sheets[0], delim)?;
             }
-            notes.push("PDF satırları tablo yapısına aktarıldı".into());
-            Ok((vec![out], format!("{eng} + Saf Rust Tablo")))
+            if table_detected {
+                notes.push("Tablo sütunları otomatik algılandı".into());
+            } else {
+                notes.push("PDF satırları tablo yapısına aktarıldı".into());
+            }
+            Ok((vec![out], format!("{eng} + Akıllı Tablo")))
         }
         t if t.is_image() => {
             let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("pdf");
@@ -281,17 +289,9 @@ fn route_from_pdf(
                     .map(|(n, t)| format!("=== Sayfa {n} ===\n{t}"))
                     .collect::<Vec<_>>()
                     .join("\n\n"),
-                FileFormat::Md => pages
-                    .iter()
-                    .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
-                    .collect::<Vec<_>>()
-                    .join("\n\n---\n\n"),
+                FileFormat::Md => structure_pages_as_markdown(&pages),
                 FileFormat::Html => {
-                    let md = pages
-                        .iter()
-                        .map(|(n, t)| format!("## Sayfa {n}\n\n{t}"))
-                        .collect::<Vec<_>>()
-                        .join("\n\n---\n\n");
+                    let md = structure_pages_as_markdown(&pages);
                     markdown_to_html_page(&md, title)
                 }
                 FileFormat::Json => {
@@ -879,4 +879,72 @@ fn render_pdf_pages_with_stem(
         notes.push(format!("{} sayfa → {}", outputs.len(), out_dir.display()));
     }
     Ok((outputs, eng))
+}
+
+fn route_from_image_ocr(
+    engines: &DetectedEngines,
+    input: &Path,
+    target: FileFormat,
+    opts: &ConversionOptions,
+    notes: &mut Vec<String>,
+) -> Result<(Vec<PathBuf>, String)> {
+    if !engines.has_winrt_ocr {
+        return Err(anyhow!(
+            "Görselden metin okumak (OCR) için Windows 10/11 OCR dil paketi gerekli"
+        ));
+    }
+    let out = resolve_output_path(input, target.ext(), opts)
+        .ok_or_else(|| anyhow!("Hedef dosya zaten mevcut (atlandı)"))?;
+    let title = input.file_stem().and_then(|s| s.to_str()).unwrap_or("OCR");
+    let text = ocr_image_single(input, None, opts.timeout_secs)?;
+    let pages = vec![(1usize, text.clone())];
+    let md = structure_pages_as_markdown(&pages);
+    let eng_label = format!("Windows Yerel OCR ({})", engines.ocr_languages.join(", "));
+
+    match target {
+        FileFormat::Txt => {
+            std::fs::write(&out, &text)?;
+        }
+        FileFormat::Md => {
+            std::fs::write(&out, &md)?;
+        }
+        FileFormat::Html => {
+            std::fs::write(&out, markdown_to_html_page(&md, title))?;
+        }
+        FileFormat::Docx => {
+            write_docx_from_text(&out, title, &md)?;
+        }
+        FileFormat::Rtf => {
+            std::fs::write(&out, text_to_rtf(&text))?;
+        }
+        FileFormat::Json => {
+            let val = serde_json::json!({
+                "file": input.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+                "engine": eng_label,
+                "text": text,
+                "lines": text.lines().collect::<Vec<_>>()
+            });
+            std::fs::write(&out, serde_json::to_string_pretty(&val)?)?;
+        }
+        FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
+            let (sheets, table_detected) = pdf_pages_to_sheets(&pages);
+            if target == FileFormat::Xlsx {
+                write_xlsx(&out, &sheets)?;
+            } else {
+                let delim = if target == FileFormat::Tsv { '\t' } else { opts.csv_delimiter };
+                write_sheet_to_csv(&out, &sheets[0], delim)?;
+            }
+            if table_detected {
+                notes.push("Görseldeki tablo sütunları algılandı".into());
+            }
+        }
+        _ => return Err(anyhow!("Görsel OCR → {} desteklenmiyor", target.label_tr())),
+    }
+
+    if text.trim().is_empty() {
+        notes.push("Görselde okunabilir metin bulunamadı".into());
+    } else {
+        notes.push(format!("{} karakter okundu", text.chars().count()));
+    }
+    Ok((vec![out], eng_label))
 }

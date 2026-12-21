@@ -32,6 +32,8 @@ pub struct DetectedEngines {
     pub imagemagick: Option<PathBuf>,
     pub pdftoppm: Option<PathBuf>,
     pub winrt_pdf_available: bool,
+    pub has_winrt_ocr: bool,
+    pub ocr_languages: Vec<String>,
 }
 
 impl DetectedEngines {
@@ -45,6 +47,8 @@ impl DetectedEngines {
             e.has_powerpoint_com = reg_hkcr_exists("PowerPoint.Application");
             e.office_version = detect_office_version();
             e.winrt_pdf_available = true;
+            e.ocr_languages = crate::engines::ocr::detect_ocr_languages();
+            e.has_winrt_ocr = !e.ocr_languages.is_empty();
         }
 
         e.libreoffice = find_executable(
@@ -157,6 +161,15 @@ impl DetectedEngines {
                     "Windows Yerleşik".into()
                 } else {
                     "Yok".into()
+                },
+            ),
+            (
+                "Windows Yerel OCR (Görsel & Taranmış PDF)",
+                self.has_winrt_ocr,
+                if self.has_winrt_ocr {
+                    format!("Çevrimdışı ({})", self.ocr_languages.join(", "))
+                } else {
+                    "OCR dil paketi yok".into()
                 },
             ),
             (

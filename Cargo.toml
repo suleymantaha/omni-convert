@@ -1,6 +1,6 @@
 [package]
 name = "omni-convert"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 description = "Hızlı, açık kaynak ve Türkçe arayüzlü Ofis, PDF, Görsel ve Veri Dönüştürücü (Windows GUI + CLI)"
 authors = ["suleymantaha"]

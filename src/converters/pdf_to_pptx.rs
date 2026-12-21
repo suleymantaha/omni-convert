@@ -188,7 +188,9 @@ fn run_pdf_to_pptx_inner(
                         let manifest: PyManifest =
                             serde_json::from_str(&raw).context("PyMuPDF çıktısı okunamadı")?;
                         let mut slides = Vec::new();
+                        let mut slide_image_paths: Vec<Option<PathBuf>> = Vec::new();
                         for p in manifest.pages {
+                            slide_image_paths.push(p.image_path.as_ref().map(PathBuf::from));
                             let img_bytes = if let Some(ref ip) = p.image_path {
                                 std::fs::read(ip).ok()
                             } else {
@@ -235,9 +237,40 @@ fn run_pdf_to_pptx_inner(
                         if slides.is_empty() {
                             return Err(anyhow!("PDF içinde dönüştürülecek sayfa bulunamadı"));
                         }
+                        // Taranmış sayfalarda (metin boşsa) PyMuPDF + Hibrit modunda otomatik Windows Yerel OCR notu ekle
+                        let mut engine_label = "PyMuPDF + Saf Rust OOXML".to_string();
+                        if opts.pdf_to_pptx_mode == PdfToPptxMode::HybridWithNotes && engines.has_winrt_ocr {
+                            let mut ocr_indices = Vec::new();
+                            let mut ocr_paths = Vec::new();
+                            for (i, sl) in slides.iter().enumerate() {
+                                if sl.notes_text.trim().len() < 20 {
+                                    if let Some(Some(pb)) = slide_image_paths.get(i) {
+                                        if pb.exists() {
+                                            ocr_indices.push(i);
+                                            ocr_paths.push(pb.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            if !ocr_paths.is_empty() {
+                                if let Ok(ocr_texts) = crate::engines::ocr::ocr_images_batch(&ocr_paths, None, opts.timeout_secs) {
+                                    let mut filled = 0usize;
+                                    for (idx, txt) in ocr_indices.into_iter().zip(ocr_texts.into_iter()) {
+                                        if !txt.trim().is_empty() {
+                                            slides[idx].notes_text = txt;
+                                            filled += 1;
+                                        }
+                                    }
+                                    if filled > 0 {
+                                        notes.push(format!("{filled} taranmış sayfa Windows Yerel OCR ile notlara eklendi"));
+                                        engine_label = "PyMuPDF + Windows Yerel OCR + Saf Rust OOXML".to_string();
+                                    }
+                                }
+                            }
+                        }
                         notes.push(format!("{} slayt üretildi ({})", slides.len(), opts.pdf_to_pptx_mode.label_tr()));
                         write_pptx(output, &slides, opts.slide_aspect)?;
-                        return Ok(("PyMuPDF + Saf Rust OOXML".into(), notes));
+                        return Ok((engine_label, notes));
                     }
                 }
             }
@@ -256,7 +289,40 @@ fn run_pdf_to_pptx_inner(
 
     if let Ok(all_pngs) = pngs {
         let selected = parse_page_range(&opts.page_range, all_pngs.len());
-        let extracted_texts = extract_text_rust(input, &opts.page_range).unwrap_or_default();
+        let mut extracted_texts = extract_text_rust(input, &opts.page_range).unwrap_or_default();
+        // Taranmış sayfalarda metin boşsa ve konuşmacı notu gerekiyorsa çevrimdışı WinRT OCR çalıştır
+        if opts.pdf_to_pptx_mode != PdfToPptxMode::ImageExact && engines.has_winrt_ocr {
+            let need_ocr: Vec<(usize, PathBuf)> = selected
+                .iter()
+                .filter_map(|&pnum| {
+                    let existing = extracted_texts
+                        .iter()
+                        .find(|(n, _)| *n == pnum)
+                        .map(|(_, t)| t.trim().len())
+                        .unwrap_or(0);
+                    if existing < 20 {
+                        all_pngs.get(pnum - 1).map(|p| (pnum, p.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !need_ocr.is_empty() {
+                let paths: Vec<PathBuf> = need_ocr.iter().map(|(_, p)| p.clone()).collect();
+                if let Ok(ocr_texts) =
+                    crate::engines::ocr::ocr_images_batch(&paths, None, opts.timeout_secs)
+                {
+                    for ((pnum, _), txt) in need_ocr.into_iter().zip(ocr_texts.into_iter()) {
+                        if let Some(entry) = extracted_texts.iter_mut().find(|(n, _)| *n == pnum) {
+                            entry.1 = txt;
+                        } else {
+                            extracted_texts.push((pnum, txt));
+                        }
+                    }
+                    notes.push("Taranmış sayfalar Windows Yerel OCR ile okundu".into());
+                }
+            }
+        }
         let mut slides = Vec::new();
         for pnum in selected {
             if let Some(png_path) = all_pngs.get(pnum - 1) {
@@ -417,8 +483,55 @@ for pnum in wanted:
     Err(anyhow!("PDF render motoru bulunamadı"))
 }
 
-/// PDF'ten sayfa bazlı yüksek kaliteli metin çıkarır (PyMuPDF -> Saf Rust fallback)
+/// PDF'ten sayfa bazlı yüksek kaliteli metin çıkarır (PyMuPDF -> Saf Rust -> Taranmış sayfalarda Windows Yerel OCR)
 pub fn extract_pdf_text_smart(
+    engines: &DetectedEngines,
+    input: &Path,
+    page_range: &str,
+) -> Result<(Vec<(usize, String)>, String)> {
+    let (mut pages, mut engine) = extract_pdf_text_native(engines, input, page_range)?;
+
+    // Metni çok az veya boş olan taranmış sayfaları otomatik WinRT OCR ile oku
+    let needs_ocr: Vec<usize> = pages
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, t))| t.trim().len() < 20)
+        .map(|(idx, _)| idx)
+        .collect();
+
+    if !needs_ocr.is_empty() && engines.has_winrt_ocr {
+        let tmp_dir = std::env::temp_dir().join(format!("omni_pdfocr_{}", uuid::Uuid::new_v4()));
+        if let Ok((pngs, _)) = render_pdf_to_images(engines, input, &tmp_dir, 200, page_range, 120) {
+            let mut ocr_targets = Vec::new();
+            let mut idx_map = Vec::new();
+            for &idx in &needs_ocr {
+                if let Some(png_path) = pngs.get(idx) {
+                    ocr_targets.push(png_path.clone());
+                    idx_map.push(idx);
+                }
+            }
+            if !ocr_targets.is_empty() {
+                if let Ok(texts) = crate::engines::ocr::ocr_images_batch(&ocr_targets, None, 120) {
+                    let mut filled = 0usize;
+                    for (idx, txt) in idx_map.into_iter().zip(texts.into_iter()) {
+                        if !txt.trim().is_empty() {
+                            pages[idx].1 = txt;
+                            filled += 1;
+                        }
+                    }
+                    if filled > 0 {
+                        engine = format!("{engine} + Windows Yerel OCR");
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    Ok((pages, engine))
+}
+
+fn extract_pdf_text_native(
     engines: &DetectedEngines,
     input: &Path,
     page_range: &str,

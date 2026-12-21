@@ -2,6 +2,18 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.1.0] - 2026-12-21
+
+### Eklenenler
+- **Çevrimdışı Windows Yerel OCR (`src/engines/ocr.rs`):** Sıfır indirme, sıfır bulut yüklemesi! Windows 10/11 yerleşik `Windows.Media.Ocr.OcrEngine` (Türkçe `tr` + `en-US` otomatik algılama) ile:
+  - Görsel (`PNG/JPG/WebP/BMP/TIFF/GIF/ICO`) → **`TXT`, `MD`, `HTML`, `DOCX`, `RTF`, `JSON`, `XLSX`, `CSV`, `TSV`** doğrudan metin okuma ve dönüştürme.
+  - **Taranmış PDF otomatik OCR:** Metni boş/çok az olan sayfaları otomatik algılayıp çevrimdışı Türkçe OCR ile okur (`PDF → PPTX` konuşmacı notları dahil!).
+  - Yeni hazır ayar (preset): **`Görsel → Metin (Türkçe OCR)`**.
+  - Kenar çubuğu ve **Ayarlar & Motorlar** sekmesinde canlı **`Yerel Türkçe OCR`** durum göstergesi.
+- **Akıllı Tablo ve Başlık Ayrıştırıcı (`src/converters/table_extract.rs`):**
+  - `PDF / Görsel OCR → XLSX / CSV / TSV` dönüşümlerinde `|`, `\t`, `;` ve çoklu boşlukla (`2+ space`) hizalanmış tablo sütunlarını otomatik algılar ve gerçek Excel sütunlarına ayırır.
+  - `PDF / Görsel OCR → DOCX / MD / HTML` çıktılarında numaralı başlıklar, büyük harfli başlıklar ve madde işaretleri (`•` → `-`) otomatik yapılandırılır.
+
 ## [1.0.1] - 2026-12-21
 
 ### Düzeltilenler

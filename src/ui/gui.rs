@@ -613,6 +613,16 @@ impl OmniApp {
                             self.engines.edge_or_chrome.is_some(),
                             pal,
                         );
+                        status_dot_row(
+                            ui,
+                            if self.engines.has_winrt_ocr {
+                                "Yerel Türkçe OCR"
+                            } else {
+                                "OCR (Dil paketi yok)"
+                            },
+                            self.engines.has_winrt_ocr,
+                            pal,
+                        );
                     });
 
                 ui.add_space(10.0);

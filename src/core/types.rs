@@ -371,6 +371,11 @@ impl FileFormat {
             | FileFormat::Ico => vec![
                 FileFormat::Pdf,
                 FileFormat::Pptx,
+                FileFormat::Txt,
+                FileFormat::Docx,
+                FileFormat::Md,
+                FileFormat::Xlsx,
+                FileFormat::Html,
                 FileFormat::Png,
                 FileFormat::Jpg,
                 FileFormat::Webp,
