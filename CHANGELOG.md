@@ -2,6 +2,15 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.3.2] - 2026-12-22
+
+### Düzeltilenler
+- **Türkçe CSV/TSV Excel uyumu ve sütun sırası (`src/converters/data_formats.rs`, `Cargo.toml`):**
+  - `write_sheet_to_csv` çıktılarının başına **UTF-8 BOM (`EF BB BF`)** eklendi; Türkçe Windows Excel'de çift tıkla açıldığında `ç, ğ, ı, İ, ö, ş, ü` karakterleri bozulmadan görüntülenir.
+  - `read_text_smart` için **UTF-16 LE/BE** BOM desteği eklendi (Türkçe Excel/ERP metin dışa aktarımları).
+  - `detect_csv_delimiter` ilk 10 boş olmayan satıra bakacak şekilde güçlendirildi.
+  - `serde_json` üzerinde `preserve_order` etkinleştirilerek CSV/JSON sütunlarının orijinal belge sırası korundu (`İ` harfinin alfabetik sona düşmesi düzeltildi).
+
 ## [1.3.1] - 2026-12-22
 
 ### Düzeltilenler

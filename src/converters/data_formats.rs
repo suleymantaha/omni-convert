@@ -1,19 +1,28 @@
 use crate::converters::ooxml_reader::SheetData;
 use crate::converters::ooxml_writer::xml_escape;
 use anyhow::{anyhow, Context, Result};
-use encoding_rs::WINDOWS_1254;
+use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1254};
 use pulldown_cmark::{html as md_html, Options as MdOptions, Parser as MdParser};
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 use serde_json::{Map, Value};
+use std::io::Write;
 use std::path::Path;
 
-/// UTF-8 veya Windows-1254 (Türkçe ANSI) dosyalarını akıllıca okur
+/// UTF-8 (BOM'lu/BOM'suz), UTF-16 (LE/BE) veya Windows-1254 (Türkçe ANSI) dosyalarını akıllıca okur
 pub fn read_text_smart(path: &Path) -> Result<String> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("Dosya okunamadı: {}", path.display()))?;
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return Ok(String::from_utf8_lossy(&bytes[3..]).into_owned());
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (decoded, _, _) = UTF_16LE.decode(&bytes[2..]);
+        return Ok(decoded.into_owned());
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (decoded, _, _) = UTF_16BE.decode(&bytes[2..]);
+        return Ok(decoded.into_owned());
     }
     if let Ok(s) = std::str::from_utf8(&bytes) {
         return Ok(s.to_string());
@@ -44,10 +53,14 @@ pub fn read_csv_to_sheet(path: &Path, delim_hint: Option<char>) -> Result<SheetD
 }
 
 fn detect_csv_delimiter(sample: &str) -> char {
-    let first_line = sample.lines().next().unwrap_or("");
-    let semis = first_line.matches(';').count();
-    let commas = first_line.matches(',').count();
-    let tabs = first_line.matches('\t').count();
+    let mut semis = 0usize;
+    let mut commas = 0usize;
+    let mut tabs = 0usize;
+    for line in sample.lines().map(str::trim).filter(|l| !l.is_empty()).take(10) {
+        semis += line.matches(';').count();
+        commas += line.matches(',').count();
+        tabs += line.matches('\t').count();
+    }
     if tabs > semis && tabs > commas {
         '\t'
     } else if semis >= commas && semis > 0 {
@@ -61,10 +74,13 @@ pub fn write_sheet_to_csv(output: &Path, sheet: &SheetData, delimiter: char) -> 
     if let Some(parent) = output.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let mut file = std::fs::File::create(output)
+        .with_context(|| format!("CSV yazılamadı: {}", output.display()))?;
+    // Türkçe Excel'in UTF-8 karakterleri (ç, ğ, ı, İ, ö, ş, ü) bozmadan açması için BOM yaz
+    file.write_all(&[0xEF, 0xBB, 0xBF])?;
     let mut wtr = csv::WriterBuilder::new()
         .delimiter(delimiter as u8)
-        .from_path(output)
-        .with_context(|| format!("CSV yazılamadı: {}", output.display()))?;
+        .from_writer(file);
     for row in &sheet.rows {
         wtr.write_record(row)?;
     }
@@ -590,6 +606,49 @@ mod tests {
         let back = strip_rtf_to_text(&rtf);
         assert!(back.contains("Başlık satırı"));
         assert!(back.contains("çğıöşü ÇĞIÖŞÜ"));
+    }
+
+    #[test]
+    fn csv_writer_emits_utf8_bom_and_roundtrips_turkish() {
+        let tmp = std::env::temp_dir().join(format!("omni_csv_{}.csv", uuid::Uuid::new_v4()));
+        let sheet = SheetData {
+            name: "Türkçe".into(),
+            rows: vec![
+                vec!["İsim".into(), "Açıklama".into(), "Ücret".into()],
+                vec!["Çağrı Şeker".into(), "Öğle yemeği".into(), "125,50 TL".into()],
+            ],
+        };
+        write_sheet_to_csv(&tmp, &sheet, ';').unwrap();
+        let bytes = std::fs::read(&tmp).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let back = read_csv_to_sheet(&tmp, None).unwrap();
+        assert_eq!(back.rows, sheet.rows);
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn read_text_smart_decodes_utf16_and_win1254() {
+        let tmp_u16 = std::env::temp_dir().join(format!("omni_u16_{}.csv", uuid::Uuid::new_v4()));
+        let sample = "İsim;Şehir\nÖmer;Ağrı";
+        let mut raw = vec![0xFF, 0xFE];
+        for unit in sample.encode_utf16() {
+            raw.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&tmp_u16, raw).unwrap();
+        assert_eq!(read_text_smart(&tmp_u16).unwrap(), sample);
+        let _ = std::fs::remove_file(&tmp_u16);
+
+        let tmp_1254 = std::env::temp_dir().join(format!("omni_1254_{}.csv", uuid::Uuid::new_v4()));
+        let (encoded, _, _) = WINDOWS_1254.encode("Şirket;İstanbul;Ğüşİöç");
+        std::fs::write(&tmp_1254, encoded.as_ref()).unwrap();
+        assert_eq!(read_text_smart(&tmp_1254).unwrap(), "Şirket;İstanbul;Ğüşİöç");
+        let _ = std::fs::remove_file(&tmp_1254);
+    }
+
+    #[test]
+    fn detects_delimiter_across_multiple_lines() {
+        assert_eq!(detect_csv_delimiter("\nBaşlık\nAd;Soyad;Şehir\nAli;Veli;İzmir"), ';');
+        assert_eq!(detect_csv_delimiter("a\tb\tc\nd\te\tf"), '\t');
     }
 }
 
