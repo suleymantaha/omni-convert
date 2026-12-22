@@ -9,6 +9,7 @@
 *.tmp
 test_outputs/
 outputs/
+graphify-out/
 
 # Ortam ve gizli dosyalar
 .env

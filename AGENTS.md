@@ -11,7 +11,7 @@ Bu dosya, `C:\Users\baba\omni-convert` deposunda çalışan tüm ajanlar için *
   - `src/core/`: `types.rs` (formatlar, config, doğrulayıcılar), `router.rs` (akıllı motor yönlendirme), `config.rs` (JSON ayar/geçmiş, UTF-8 BOM korumalı), `sys.rs` (Win32 `ShellExecuteW`, `ChildGuard`, `kill_all_children`, `set_keep_awake`), `watcher.rs`, `context_menu.rs`.
   - `src/converters/`: `pdf_to_pptx.rs`, `ooxml_writer.rs`, `ooxml_reader.rs`, `pdf_tools.rs`, `data_formats.rs`, `image_ops.rs`, `table_extract.rs`.
   - `src/engines/`: `detect.rs` (14 motor algılama), `office_com.rs` (Word/Excel/PowerPoint COM + WinRT PDF), `external.rs` (LibreOffice, Pandoc, Edge Headless, Poppler), `ocr.rs` (Windows WinRT OCR), `vlm.rs` (Ollama `qwen3-vl:8b`), `installer.rs` (isteğe bağlı motor otomatik kurucu).
-  - `src/server/`: `mod.rs` (HTTP/API/Auth), `jobs.rs` (tek sıralı kuyruk, ZIP paketleme, 24s TTL), `tailscale.rs` (Tailscale/LAN algılama, QR), `http_parse.rs`, `mobile_ui.html` (dosya-öncelikli PWA).
+  - `src/server/`: `mod.rs` (HTTP/API/Auth/shutdown/rotate-token), `jobs.rs` (tek sıralı kuyruk, akıllı uyanık tutma, ZIP paketleme, 24s TTL), `tailscale.rs` (Tailscale/LAN algılama, QR), `http_parse.rs`, `tray.rs` (penceresiz Win32 sistem tepsisi servisi + tekil örnek kilidi), `daemon_client.rs` (GUI ↔ arka plan servisi TCP istemcisi), `mobile_ui.html` (dosya-öncelikli PWA).
   - `src/ui/`: `gui.rs`, `mobile_tab.rs`, `cli.rs`.
 
 ---
@@ -61,8 +61,11 @@ Bu dosya, `C:\Users\baba\omni-convert` deposunda çalışan tüm ajanlar için *
    - Windows'ta `open::that()` kullanılmaz (bloklayan PowerShell açar ve çoklu "Birlikte aç" spam'i yapar); doğrudan Win32 `ShellExecuteW` + klasörlerde `explorer.exe` + `open_after_batch` kullanılır.
    - Tüm dış alt süreçler `ChildGuard` / `run_command_output` ile izlenir; `OmniApp::on_exit` içinde `save_config`, `mobile.stop_server()`, `kill_all_children()`, `unload_model_fast` çalıştırılır.
 
-6. **Tailscale Mobil PWA (`src/server/`, `src/ui/mobile_tab.rs`):**
+6. **Tailscale Mobil PWA & Hafif Arka Plan Tepsi Servisi (`src/server/`, `src/ui/mobile_tab.rs`, `v1.5.0`):**
    - Varsayılan bind modu `TailscaleOnly` (PC Tailscale IP: `100.86.246.98`, Port `8787`, Windows Firewall kuralı `OmniConvert Mobil` TCP Inbound Allow).
+   - **Ayrık Hafif Arka Plan (`omni-convert serve --tray`):** Penceresiz Win32 sistem tepsisi (~3.7 MB özel RAM, %0 CPU, 0 GPU), `Local\OmniConvertMobileTray` tekil örnek kilidi, `HKCU\...\Run\OmniConvertTray` Windows başlangıç kaydı.
+   - **Sıfır Port Çakışmalı GUI:** Masaüstü GUI açıldığında `daemon_client.rs` ile çalışan tepsi servisini algılar ve ona bağlanır; pencere kapanınca yalnızca GUI kapanır, tepsi servisi çalışmaya devam eder.
+   - **Akıllı Güç Yönetimi:** `keep_awake = false` olsa bile kuyrukta aktif iş varken uyku geçici olarak engellenir, iş bitince serbest bırakılır.
    - İş akışı dosya-önceliklidir: önce dosya/kamera seçimi → `GET /api/targets?exts=...` ile yalnızca geçerli hedefler → tek sıralı asenkron kuyruk → 24s TTL temizlik.
    - `config.json` okunurken UTF-8 BOM temizlenir (`load_config`); PowerShell'den JSON yazarken daima BOM'suz UTF-8 (`[System.Text.UTF8Encoding]::new($false)`) kullanılır.
 
