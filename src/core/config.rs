@@ -34,7 +34,7 @@ pub const PRESETS: &[ConversionPreset] = &[
             o.dpi = 180;
             o.pdf_to_pptx_mode = PdfToPptxMode::EditableText;
             o.slide_aspect = SlideAspect::Auto;
-            o.editable_include_background = false;
+            o.editable_include_background = true;
         },
     },
     ConversionPreset {
@@ -130,7 +130,7 @@ pub fn history_path() -> PathBuf {
 pub fn load_config() -> AppConfig {
     let p = config_path();
     match std::fs::read_to_string(&p) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
+        Ok(s) => serde_json::from_str(s.trim_start_matches('\u{feff}')).unwrap_or_default(),
         Err(_) => AppConfig::default(),
     }
 }

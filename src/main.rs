@@ -18,6 +18,10 @@ fn maybe_detach_console() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 {
+        #[cfg(windows)]
+        if args.iter().any(|a| a == "--tray") {
+            maybe_detach_console();
+        }
         if let Err(err) = cli::run_cli() {
             eprintln!("HATA: {err:#}");
             std::process::exit(1);

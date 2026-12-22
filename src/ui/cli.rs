@@ -157,6 +157,21 @@ enum Commands {
         #[arg(long, default_value = "http://127.0.0.1:11434")]
         endpoint: String,
     },
+    /// Telefon erişimi için dahili Tailscale / Wi-Fi PWA sunucusunu başlatır
+    Serve {
+        /// Dinlenecek TCP portu (varsayılan: 8787)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Sadece Tailscale yerine hem Tailscale hem yerel Wi-Fi'da dinle (0.0.0.0)
+        #[arg(long)]
+        all_interfaces: bool,
+        /// Sunucu açıkken PC'nin uyku moduna geçmesine izin ver
+        #[arg(long)]
+        no_keep_awake: bool,
+        /// Penceresiz hafif Windows Sistem Tepsisi (System Tray) arka plan modunda çalış
+        #[arg(long)]
+        tray: bool,
+    },
 }
 
 pub fn run_cli() -> Result<()> {
@@ -448,6 +463,61 @@ pub fn run_cli() -> Result<()> {
                         };
                         println!("VRAM'de  : {vram_str}");
                     }
+                }
+            }
+            Ok(())
+        }
+        Commands::Serve {
+            port,
+            all_interfaces,
+            no_keep_awake,
+            tray,
+        } => {
+            let mut app_cfg = crate::core::config::load_config();
+            if let Some(p) = port {
+                app_cfg.mobile.port = p;
+            }
+            if all_interfaces {
+                app_cfg.mobile.bind_mode = crate::core::types::MobileBindMode::AllInterfaces;
+            }
+            if no_keep_awake {
+                app_cfg.mobile.keep_awake = false;
+            }
+            let _ = crate::core::config::save_config(&app_cfg);
+
+            if tray {
+                return crate::server::tray::run_tray_server(app_cfg.mobile, app_cfg.vlm);
+            }
+
+            let engines = DetectedEngines::detect();
+            let handle = crate::server::MobileServerHandle::start_with_mode(
+                &app_cfg.mobile,
+                app_cfg.vlm.clone(),
+                engines,
+                "cli",
+            )?;
+            let urls = handle.urls();
+            let tok = handle.token();
+            let primary = crate::server::MobileServerUrls::with_token(urls.primary_url(), &tok);
+
+            println!("OmniConvert Mobil Sunucu (v{})", env!("CARGO_PKG_VERSION"));
+            println!("Bağlandı  : {} ({})", urls.bound_addr, urls.bind_note);
+            if let Some(ref ts_url) = urls.tailscale_url {
+                println!("Tailscale : {ts_url}/?t={tok}");
+            }
+            if let Some(ref lan_url) = urls.lan_url {
+                println!("Wi-Fi LAN : {lan_url}/?t={tok}");
+            }
+            println!("Kod       : {tok}");
+            if let Some(qr) = crate::server::tailscale::render_qr_terminal(&primary) {
+                println!("\n{qr}");
+            }
+            println!("Durdurmak için Ctrl+C tuşlarına basın...");
+
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if !handle.is_running() {
+                    break;
                 }
             }
             Ok(())

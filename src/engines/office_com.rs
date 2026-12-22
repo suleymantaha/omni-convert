@@ -36,6 +36,7 @@ fn run_powershell_encoded(script: &str, timeout_secs: u64) -> Result<String> {
     let mut child = cmd
         .spawn()
         .context("PowerShell başlatılamadı (Office COM köprüsü)")?;
+    let _pid_guard = crate::core::sys::ChildGuard::track(child.id());
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(15));
     loop {
@@ -122,6 +123,7 @@ try {{
   if ({wd_fmt} -eq 17) {{
     $doc.ExportAsFixedFormat($outPath, 17)
   }} else {{
+    if ({wd_fmt} -eq 10) {{ try {{ $doc.WebOptions.Encoding = 65001 }} catch {{}} }}
     $doc.SaveAs([ref]$outPath, [ref]{wd_fmt})
   }}
   $ok = $true
@@ -149,13 +151,22 @@ if ($ok) {{ exit 0 }} else {{ exit 1 }}"#,
     if !output.exists() {
         return Err(anyhow!("Word çıktı dosyasını oluşturmadı: {}", output.display()));
     }
-    // Word TXT çıktısı Windows-1254 ANSI olabilir -> UTF-8'e normalize et
-    if target == FileFormat::Txt {
+    // Word TXT/HTML çıktısı Windows-1254 ANSI olabilir -> UTF-8'e normalize et
+    if matches!(target, FileFormat::Txt | FileFormat::Html) {
         if let Ok(bytes) = std::fs::read(output) {
-            if std::str::from_utf8(&bytes).is_err() {
-                let (decoded, _, _) = encoding_rs::WINDOWS_1254.decode(&bytes);
-                let _ = std::fs::write(output, decoded.as_bytes());
-            }
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(s) => s.to_string(),
+                Err(_) => {
+                    let (decoded, _, _) = encoding_rs::WINDOWS_1254.decode(&bytes);
+                    decoded.into_owned()
+                }
+            };
+            let final_text = if target == FileFormat::Html {
+                normalize_word_html(&text)
+            } else {
+                text
+            };
+            let _ = std::fs::write(output, final_text.as_bytes());
         }
     }
     Ok(())
@@ -207,7 +218,10 @@ try {{
   $xl.Visible = $false
   $xl.DisplayAlerts = $false
   $xl.ScreenUpdating = $false
+  try {{ $xl.EnableEvents = $false }} catch {{}}
+  try {{ $xl.AskToUpdateLinks = $false }} catch {{}}
   $wb = $xl.Workbooks.Open($inPath, 0, $true)
+  try {{ $wb.CheckCompatibility = $false }} catch {{}}
   if ({xl_fmt} -eq 0) {{
     $wb.ExportAsFixedFormat(0, $outPath)
   }} else {{
@@ -217,9 +231,8 @@ try {{
   Write-Output 'OK'
 }} finally {{
   $ErrorActionPreference = 'SilentlyContinue'
-  if ($wb -ne $null) {{ try {{ $wb.Close($false) }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }}
-  if ($xl -ne $null) {{ try {{ $xl.Quit() }} catch {{}}; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }}
-  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+  if ($wb -ne $null) {{ try {{ $wb.Close($false) }} catch {{}} }}
+  if ($xl -ne $null) {{ try {{ $xl.Quit() }} catch {{}} }}
   if ($spawnedPid) {{
     [System.Threading.Thread]::Sleep(250)
     try {{
@@ -227,6 +240,9 @@ try {{
       if (-not $proc.HasExited) {{ $proc.Kill() }}
     }} catch {{}}
   }}
+  if ($wb -ne $null) {{ [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) }}
+  if ($xl -ne $null) {{ [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($xl) }}
+  [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 }}
 if ($ok) {{ exit 0 }} else {{ exit 1 }}"#,
         in_p = ps_single_quote(&in_str),
@@ -392,4 +408,39 @@ fn abs_like_string(p: &Path) -> String {
 fn strip_verbatim(p: &Path) -> String {
     let s = p.display().to_string();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+fn normalize_word_html(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let needle = "charset=windows-1254";
+    if !lower.contains(needle) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut rest_lower = lower.as_str();
+    while let Some(pos) = rest_lower.find(needle) {
+        out.push_str(&rest[..pos]);
+        out.push_str("charset=utf-8");
+        rest = &rest[pos + needle.len()..];
+        rest_lower = &rest_lower[pos + needle.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_word_html_windows_1254_charset() {
+        let src = r#"<meta http-equiv=Content-Type content="text/html; charset=Windows-1254">"#;
+        let out = normalize_word_html(src);
+        assert_eq!(
+            out,
+            r#"<meta http-equiv=Content-Type content="text/html; charset=utf-8">"#
+        );
+        assert_eq!(normalize_word_html("<meta charset=utf-8>"), "<meta charset=utf-8>");
+    }
 }

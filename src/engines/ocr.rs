@@ -258,6 +258,7 @@ fn run_ps_encoded(script: &str, timeout_secs: u64) -> Result<String> {
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("PowerShell başlatılamadı (OCR)")?;
+    let _pid_guard = crate::core::sys::ChildGuard::track(child.id());
     let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(10));
     loop {
         if let Some(status) = child.try_wait().context("OCR süreç durumu okunamadı")? {

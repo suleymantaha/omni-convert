@@ -1,7 +1,9 @@
 use crate::engines::{hide_console, DetectedEngines};
 use crate::engines::external::render_pdf_pdftoppm;
 use crate::engines::office_com::render_pdf_winrt;
-use crate::converters::ooxml_writer::{write_pptx, SlideSpec, SlideTextBox, SlideTextLine};
+use crate::converters::ooxml_writer::{
+    write_pptx, SlideSpec, SlideTextBox, SlideTextLine, SlideTextRun,
+};
 use crate::converters::pdf_tools::extract_text_rust;
 use crate::core::types::{parse_page_range, ConversionOptions, PdfToPptxMode};
 use anyhow::{anyhow, Context, Result};
@@ -21,6 +23,8 @@ struct PyPage {
     width_pt: f64,
     height_pt: f64,
     image_path: Option<String>,
+    #[serde(default)]
+    image_ext: Option<String>,
     image_width: u32,
     image_height: u32,
     text: String,
@@ -37,6 +41,16 @@ struct PyBlock {
 }
 
 #[derive(Debug, Deserialize)]
+struct PyRun {
+    text: String,
+    size: f64,
+    bold: bool,
+    italic: bool,
+    color: String,
+    font: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct PyLine {
     text: String,
     size: f64,
@@ -44,6 +58,8 @@ struct PyLine {
     italic: bool,
     color: String,
     font: String,
+    #[serde(default)]
+    runs: Vec<PyRun>,
 }
 
 const PYMUPDF_SCRIPT: &str = r#"
@@ -64,6 +80,62 @@ total = len(doc)
 if not wanted:
     wanted = list(range(1, total + 1))
 
+def group_lines_into_boxes(raw_lines):
+    # Yatay/dikey konuma göre doğal paragrafları gruplar; ayrı sütun/diyagram etiketlerini asla birleştirmez
+    raw_lines.sort(key=lambda r: (round(r["y0"], 1), round(r["x0"], 1)))
+    groups = []
+    for ln in raw_lines:
+        placed = False
+        for g in reversed(groups):
+            prev = g["items"][-1]
+            v_gap = ln["y0"] - prev["y1"]
+            line_h = max(prev["y1"] - prev["y0"], prev["size"], 8.0)
+            # Dikey boşluk makul olmalı (aynı paragraf satırları)
+            if v_gap < -line_h * 0.35 or v_gap > line_h * 0.75:
+                continue
+            # Yatay olarak ayrık iki kutu olmamalı (ör. yan yana diyagram/sütun başlıkları)
+            h_overlap = min(prev["x1"], ln["x1"]) - max(prev["x0"], ln["x0"])
+            if h_overlap <= 0:
+                continue
+            # Sol hiza yakın olmalı (ilk satır girintisine izin ver)
+            x_diff = abs(ln["x0"] - g["x0"])
+            if x_diff > 48.0:
+                continue
+            # Aynı font boyutu ve ana renk olmalı
+            if abs(ln["size"] - prev["size"]) > 1.8:
+                continue
+            if ln["color"] != prev["color"]:
+                continue
+            g["items"].append(ln)
+            g["x0"] = min(g["x0"], ln["x0"])
+            g["y0"] = min(g["y0"], ln["y0"])
+            g["x1"] = max(g["x1"], ln["x1"])
+            g["y1"] = max(g["y1"], ln["y1"])
+            placed = True
+            break
+        if not placed:
+            groups.append({
+                "x0": ln["x0"], "y0": ln["y0"],
+                "x1": ln["x1"], "y1": ln["y1"],
+                "items": [ln],
+            })
+    out = []
+    for g in groups:
+        out.append({
+            "x0": g["x0"], "y0": g["y0"],
+            "x1": g["x1"], "y1": g["y1"],
+            "lines": [{
+                "text": it["text"],
+                "size": it["size"],
+                "bold": it["bold"],
+                "italic": it["italic"],
+                "color": it["color"],
+                "font": it["font"],
+                "runs": it["runs"],
+            } for it in g["items"]],
+        })
+    return out
+
 pages_out = []
 for pnum in wanted:
     if pnum < 1 or pnum > total:
@@ -71,55 +143,95 @@ for pnum in wanted:
     page = doc[pnum - 1]
     rect = page.rect
     img_path = None
+    img_ext = "png"
     img_w = 0
     img_h = 0
-    if mode in ("image", "hybrid") or render_bg:
-        pix = page.get_pixmap(dpi=dpi, alpha=False)
-        img_path = os.path.join(out_dir, f"page_{pnum:04d}.png")
-        pix.save(img_path)
-        img_w = pix.width
-        img_h = pix.height
 
     full_text = page.get_text("text") or ""
     blocks_out = []
+
     if mode == "editable":
         d = page.get_text("dict")
+        raw_lines = []
+        redact_rects = []
         for b in d.get("blocks", []):
             if b.get("type") != 0:
                 continue
-            bx0, by0, bx1, by1 = b.get("bbox", (0, 0, 100, 20))
-            lines_out = []
             for ln in b.get("lines", []):
                 spans = ln.get("spans", [])
                 if not spans:
                     continue
-                txt = "".join(sp.get("text", "") for sp in spans).strip()
-                if not txt:
+                runs = []
+                full_ln = []
+                for sp in spans:
+                    stxt = sp.get("text", "")
+                    if not stxt:
+                        continue
+                    flags = int(sp.get("flags", 0))
+                    font_name = str(sp.get("font", "Arial"))
+                    color_int = int(sp.get("color", 0)) & 0xFFFFFF
+                    runs.append({
+                        "text": stxt,
+                        "size": float(sp.get("size", 12.0)),
+                        "bold": bool(flags & 16) or ("Bold" in font_name),
+                        "italic": bool(flags & 2) or ("Italic" in font_name or "Oblique" in font_name),
+                        "color": f"{color_int:06X}",
+                        "font": font_name,
+                    })
+                    full_ln.append(stxt)
+                    sb = sp.get("bbox")
+                    if sb and stxt.strip():
+                        redact_rects.append(pymupdf.Rect(sb))
+                txt = "".join(full_ln).strip()
+                if not txt or not runs:
                     continue
-                lead = max(spans, key=lambda sp: len(sp.get("text", "")))
-                flags = int(lead.get("flags", 0))
-                font_name = str(lead.get("font", "Segoe UI"))
-                color_int = int(lead.get("color", 0)) & 0xFFFFFF
-                lines_out.append({
+                lx0, ly0, lx1, ly1 = ln.get("bbox", (0, 0, 100, 20))
+                lead = max(runs, key=lambda r: len(r["text"].strip()))
+                raw_lines.append({
+                    "x0": float(lx0), "y0": float(ly0),
+                    "x1": float(lx1), "y1": float(ly1),
                     "text": txt,
-                    "size": float(lead.get("size", 12.0)),
-                    "bold": bool(flags & 16) or ("Bold" in font_name),
-                    "italic": bool(flags & 2) or ("Italic" in font_name or "Oblique" in font_name),
-                    "color": f"{color_int:06X}",
-                    "font": font_name,
+                    "size": lead["size"],
+                    "bold": lead["bold"],
+                    "italic": lead["italic"],
+                    "color": lead["color"],
+                    "font": lead["font"],
+                    "runs": runs,
                 })
-            if lines_out:
-                blocks_out.append({
-                    "x0": float(bx0), "y0": float(by0),
-                    "x1": float(bx1), "y1": float(by1),
-                    "lines": lines_out,
-                })
+        blocks_out = group_lines_into_boxes(raw_lines)
+
+        # Görsel, logo, bayrak, diyagram varsa tek page.rect redaction ile metinleri silip hızlı JPEG arka plan üret
+        has_visuals = render_bg or bool(page.get_images()) or bool(page.get_drawings())
+        if has_visuals:
+            try:
+                page.add_redact_annot(page.rect, fill=False)
+                page.apply_redactions(
+                    images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                    graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                )
+            except Exception:
+                pass
+            bg_dpi = min(dpi, 150)
+            pix = page.get_pixmap(dpi=bg_dpi, alpha=False)
+            img_path = os.path.join(out_dir, f"page_{pnum:04d}.jpg")
+            pix.save(img_path, jpg_quality=90)
+            img_ext = "jpg"
+            img_w = pix.width
+            img_h = pix.height
+    elif mode in ("image", "hybrid") or render_bg:
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img_path = os.path.join(out_dir, f"page_{pnum:04d}.png")
+        pix.save(img_path)
+        img_ext = "png"
+        img_w = pix.width
+        img_h = pix.height
 
     pages_out.append({
         "page_num": pnum,
         "width_pt": float(rect.width),
         "height_pt": float(rect.height),
         "image_path": img_path,
+        "image_ext": img_ext if img_path else "png",
         "image_width": img_w,
         "image_height": img_h,
         "text": full_text,
@@ -181,7 +293,7 @@ fn run_pdf_to_pptx_inner(
                 if opts.editable_include_background { "1" } else { "0" },
             ]);
 
-            if let Ok(out) = cmd.output() {
+            if let Ok(out) = crate::core::sys::run_command_output(&mut cmd) {
                 if out.status.success() {
                     let manifest_path = temp_dir.join("manifest.json");
                     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
@@ -214,6 +326,18 @@ fn run_pdf_to_pptx_inner(
                                             italic: l.italic,
                                             color_hex: l.color,
                                             font_name: l.font,
+                                            runs: l
+                                                .runs
+                                                .into_iter()
+                                                .map(|r| SlideTextRun {
+                                                    text: r.text,
+                                                    font_size_pt: r.size,
+                                                    bold: r.bold,
+                                                    italic: r.italic,
+                                                    color_hex: r.color,
+                                                    font_name: r.font,
+                                                })
+                                                .collect(),
                                         })
                                         .collect(),
                                 })
@@ -223,9 +347,13 @@ fn run_pdf_to_pptx_inner(
                             } else {
                                 p.text
                             };
+                            let img_ext: &'static str = match p.image_ext.as_deref() {
+                                Some("jpg") | Some("jpeg") => "jpg",
+                                _ => "png",
+                            };
                             slides.push(SlideSpec {
                                 image_bytes: img_bytes,
-                                image_ext: "png",
+                                image_ext: img_ext,
                                 image_width_px: p.image_width,
                                 image_height_px: p.image_height,
                                 text_boxes,
@@ -237,8 +365,27 @@ fn run_pdf_to_pptx_inner(
                         if slides.is_empty() {
                             return Err(anyhow!("PDF içinde dönüştürülecek sayfa bulunamadı"));
                         }
-                        // Taranmış sayfalarda (metin boşsa) PyMuPDF + Hibrit modunda otomatik Windows Yerel OCR notu ekle
+                        // Taranmış sayfalarda (metin boşsa) önce isteğe bağlı Yerel VLM, sonra WinRT OCR ile not ekle
                         let mut engine_label = "PyMuPDF + Saf Rust OOXML".to_string();
+                        if opts.pdf_to_pptx_mode == PdfToPptxMode::HybridWithNotes && opts.vlm.enabled {
+                            match fill_notes_with_vlm(&mut slides, &slide_image_paths, &opts.vlm) {
+                                Ok(filled) if filled > 0 => {
+                                    notes.push(format!("{filled} taranmış sayfa Yerel VLM ile notlara eklendi"));
+                                    if opts.vlm.unload_after_job {
+                                        notes.push("VRAM otomatik boşaltıldı".into());
+                                    }
+                                    engine_label = format!("PyMuPDF + Yerel VLM ({}) + Saf Rust OOXML", opts.vlm.model);
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    if opts.vlm.auto_fallback_ocr {
+                                        notes.push(format!("VLM atlandı ({e:#}), Yerel OCR'a geçildi"));
+                                    } else {
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                        }
                         if opts.pdf_to_pptx_mode == PdfToPptxMode::HybridWithNotes && engines.has_winrt_ocr {
                             let mut ocr_indices = Vec::new();
                             let mut ocr_paths = Vec::new();
@@ -382,6 +529,7 @@ fn run_pdf_to_pptx_inner(
                         italic: false,
                         color_hex: "1F2937".into(),
                         font_name: "Segoe UI".into(),
+                        runs: Vec::new(),
                     })
                     .collect(),
             }],
@@ -441,7 +589,7 @@ for pnum in wanted:
                 &dpi.clamp(72, 600).to_string(),
                 &pages_json,
             ]);
-            let out = cmd.output();
+            let out = crate::core::sys::run_command_output(&mut cmd);
             let _ = std::fs::remove_file(&script_path);
             if let Ok(res) = out {
                 if res.status.success() {
@@ -501,14 +649,18 @@ pub fn extract_pdf_text_smart(
 
     if !needs_ocr.is_empty() && engines.has_winrt_ocr {
         let tmp_dir = std::env::temp_dir().join(format!("omni_pdfocr_{}", uuid::Uuid::new_v4()));
-        if let Ok((pngs, _)) = render_pdf_to_images(engines, input, &tmp_dir, 200, page_range, 120) {
+        // Yalnızca metni boş/taranmış olan sayfaları render et (tüm 400 sayfalık PDF'i değil!)
+        let ocr_page_spec = needs_ocr
+            .iter()
+            .map(|&idx| pages[idx].0.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if let Ok((pngs, _)) = render_pdf_to_images(engines, input, &tmp_dir, 180, &ocr_page_spec, 120) {
             let mut ocr_targets = Vec::new();
             let mut idx_map = Vec::new();
-            for &idx in &needs_ocr {
-                if let Some(png_path) = pngs.get(idx) {
-                    ocr_targets.push(png_path.clone());
-                    idx_map.push(idx);
-                }
+            for (&idx, png_path) in needs_ocr.iter().zip(pngs.iter()) {
+                ocr_targets.push(png_path.clone());
+                idx_map.push(idx);
             }
             if !ocr_targets.is_empty() {
                 if let Ok(texts) = crate::engines::ocr::ocr_images_batch(&ocr_targets, None, 120) {
@@ -561,7 +713,7 @@ print(json.dumps(out, ensure_ascii=False))
             hide_console(&mut cmd);
             cmd.env("PYTHONIOENCODING", "utf-8");
             cmd.args(["-c", script, &input.display().to_string(), &pages_json]);
-            if let Ok(out) = cmd.output() {
+            if let Ok(out) = crate::core::sys::run_command_output(&mut cmd) {
                 if out.status.success() {
                     if let Ok(parsed) =
                         serde_json::from_slice::<Vec<(usize, String)>>(&out.stdout)
@@ -574,6 +726,43 @@ print(json.dumps(out, ensure_ascii=False))
     }
     let pages = extract_text_rust(input, page_range)?;
     Ok((pages, "Saf Rust (lopdf)".into()))
+}
+
+fn fill_notes_with_vlm(
+    slides: &mut [SlideSpec],
+    slide_image_paths: &[Option<PathBuf>],
+    vlm_cfg: &crate::core::types::VlmConfig,
+) -> Result<usize> {
+    let mut targets: Vec<(usize, PathBuf)> = Vec::new();
+    for (i, sl) in slides.iter().enumerate() {
+        if sl.notes_text.trim().len() < 20 {
+            if let Some(Some(pb)) = slide_image_paths.get(i) {
+                if pb.exists() {
+                    targets.push((i, pb.clone()));
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let mut guard = crate::engines::vlm::VlmUnloadGuard::new(vlm_cfg);
+    let mut filled = 0usize;
+    for (pos, (idx, path)) in targets.iter().enumerate() {
+        guard.mark_used();
+        let keep_for_next = pos + 1 < targets.len();
+        let txt = crate::engines::vlm::infer_images(
+            vlm_cfg,
+            std::slice::from_ref(path),
+            crate::core::types::FileFormat::Md,
+            keep_for_next,
+        )?;
+        if !txt.trim().is_empty() {
+            slides[*idx].notes_text = txt;
+            filled += 1;
+        }
+    }
+    Ok(filled)
 }
 
 fn compute_page_list_json(input: &Path, page_spec: &str) -> String {

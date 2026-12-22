@@ -36,7 +36,7 @@ pub fn html_to_pdf_browser(
         &format!("--print-to-pdf={}", out_abs.display()),
         &url,
     ]);
-    let out = cmd.output().context("Tarayıcı PDF baskı başarısız")?;
+    let out = crate::core::sys::run_command_output(&mut cmd).context("Tarayıcı PDF baskı başarısız")?;
     if !out_abs.exists() {
         // Eski headless bayrağıyla bir kez daha dene
         let mut cmd2 = Command::new(browser);
@@ -48,7 +48,7 @@ pub fn html_to_pdf_browser(
             &format!("--print-to-pdf={}", out_abs.display()),
             &url,
         ]);
-        let _ = cmd2.output();
+        let _ = crate::core::sys::run_command_output(&mut cmd2);
     }
     if !out_abs.exists() {
         return Err(anyhow!(
@@ -82,7 +82,7 @@ pub fn convert_with_libreoffice(
         &out_dir.display().to_string(),
         &input.display().to_string(),
     ]);
-    let out = cmd.output().context("LibreOffice çalıştırılamadı")?;
+    let out = crate::core::sys::run_command_output(&mut cmd).context("LibreOffice çalıştırılamadı")?;
     if !out.status.success() {
         return Err(anyhow!(
             "LibreOffice hatası: {}",
@@ -120,7 +120,7 @@ pub fn convert_with_pandoc(
         "-o",
         &output.display().to_string(),
     ]);
-    let out = cmd.output().context("Pandoc çalıştırılamadı")?;
+    let out = crate::core::sys::run_command_output(&mut cmd).context("Pandoc çalıştırılamadı")?;
     if !out.status.success() || !output.exists() {
         return Err(anyhow!(
             "Pandoc hatası: {}",
@@ -152,7 +152,7 @@ pub fn render_pdf_pdftoppm(
         &input.display().to_string(),
         &prefix.display().to_string(),
     ]);
-    let out = cmd.output().context("pdftoppm çalıştırılamadı")?;
+    let out = crate::core::sys::run_command_output(&mut cmd).context("pdftoppm çalıştırılamadı")?;
     if !out.status.success() {
         return Err(anyhow!(
             "pdftoppm hatası: {}",

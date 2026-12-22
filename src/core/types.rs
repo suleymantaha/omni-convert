@@ -596,7 +596,7 @@ impl Default for ConversionOptions {
             timeout_secs: 180,
             max_workers: 4,
             keep_page_images_in_folder: false,
-            editable_include_background: false,
+            editable_include_background: true,
             vlm: VlmConfig::default(),
         }
     }
@@ -625,6 +625,51 @@ pub struct HistoryEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MobileBindMode {
+    /// Yalnızca Tailscale IP'sinde dinler (en güvenli; yerel ağdaki diğer cihazlar erişemez)
+    TailscaleOnly,
+    /// Hem Tailscale hem yerel Wi-Fi ağında dinler (0.0.0.0)
+    AllInterfaces,
+}
+
+impl Default for MobileBindMode {
+    fn default() -> Self {
+        Self::TailscaleOnly
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileServerConfig {
+    pub port: u16,
+    #[serde(default)]
+    pub bind_mode: MobileBindMode,
+    pub token: String,
+    pub keep_awake: bool,
+    pub auto_start_in_gui: bool,
+    pub job_ttl_hours: u64,
+}
+
+impl MobileServerConfig {
+    pub fn generate_token() -> String {
+        let u = uuid::Uuid::new_v4().simple().to_string();
+        u[..16].to_string()
+    }
+}
+
+impl Default for MobileServerConfig {
+    fn default() -> Self {
+        Self {
+            port: 8787,
+            bind_mode: MobileBindMode::TailscaleOnly,
+            token: Self::generate_token(),
+            keep_awake: true,
+            auto_start_in_gui: false,
+            job_ttl_hours: 24,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub dark_mode: bool,
@@ -637,6 +682,8 @@ pub struct AppConfig {
     pub recent_output_dirs: Vec<PathBuf>,
     #[serde(default)]
     pub vlm: VlmConfig,
+    #[serde(default)]
+    pub mobile: MobileServerConfig,
 }
 
 impl Default for AppConfig {
@@ -651,8 +698,65 @@ impl Default for AppConfig {
             watch_include_subfolders: false,
             recent_output_dirs: Vec::new(),
             vlm: VlmConfig::default(),
+            mobile: MobileServerConfig::default(),
         }
     }
+}
+
+/// Sayfa aralığı söz dizimini doğrular ("1-3, 5, 8-"); boş dize tüm sayfalar demektir.
+pub fn validate_page_spec(spec: &str) -> anyhow::Result<()> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut any_part = false;
+    for raw in trimmed.split(',') {
+        let p = raw.trim();
+        if p.is_empty() {
+            continue;
+        }
+        any_part = true;
+        if p.matches('-').count() > 1 {
+            anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+        }
+        if let Some((a_str, b_str)) = p.split_once('-') {
+            let a_t = a_str.trim();
+            let b_t = b_str.trim();
+            if a_t.is_empty() && b_t.is_empty() {
+                anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+            }
+            let a = if a_t.is_empty() {
+                1usize
+            } else {
+                let n = a_t.parse::<usize>().map_err(|_| {
+                    anyhow::anyhow!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)")
+                })?;
+                if n == 0 {
+                    anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+                }
+                n
+            };
+            if !b_t.is_empty() {
+                let b = b_t.parse::<usize>().map_err(|_| {
+                    anyhow::anyhow!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)")
+                })?;
+                if b == 0 || a > b {
+                    anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+                }
+            }
+        } else {
+            let n = p.parse::<usize>().map_err(|_| {
+                anyhow::anyhow!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)")
+            })?;
+            if n == 0 {
+                anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+            }
+        }
+    }
+    if !any_part {
+        anyhow::bail!("Geçersiz sayfa aralığı: '{spec}' (örnek: 1-3, 5, 8-)");
+    }
+    Ok(())
 }
 
 /// Sayfa aralığı ayrıştırıcı: "1-3, 5, 8-10" -> 1 tabanlı sıralı tekil liste
@@ -766,6 +870,17 @@ mod tests {
         assert_eq!(parse_page_range("1-3, 5", 6), vec![1, 2, 3, 5]);
         assert_eq!(parse_page_range("2, 2, 4-", 5), vec![2, 4, 5]);
         assert_eq!(parse_page_range("99", 4), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn validates_page_specs() {
+        assert!(validate_page_spec("").is_ok());
+        assert!(validate_page_spec("1-").is_ok());
+        assert!(validate_page_spec("1-3, 5, 8-").is_ok());
+        assert!(validate_page_spec("abc").is_err());
+        assert!(validate_page_spec("3-1").is_err());
+        assert!(validate_page_spec("0").is_err());
+        assert!(validate_page_spec("1--2").is_err());
     }
 
     #[test]

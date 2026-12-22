@@ -2,6 +2,82 @@
 
 Bu proje [Semantic Versioning](https://semver.org/lang/tr/) ve [Keep a Changelog](https://keepachangelog.com/tr/1.1.0/) kurallarını takip eder.
 
+## [1.5.0] - 2026-12-22
+
+### Eklenenler
+- **Hafif Arka Plan Sistem Tepsisi Servisi (`omni-convert serve --tray`, `src/server/tray.rs`):**
+  - Penceresiz, GPU/egui yüklemeyen olay güdümlü Win32 sistem tepsisi arka plan modu (**~10–15 MB RAM**, **%0 CPU**).
+  - Tekil örnek kilidi (`Local\OmniConvertMobileTray`), sağ tık menüsü (*OmniConvert'i Aç*, *Mobil Giriş Linkini Kopyala*, *Tarayıcıda Test Et*, *Windows Başlangıcında Başlat*, *Arka Planı Durdur ve Çık*) ve tepsi ikonuna çift tıkla anında GUI açılışı.
+  - **Windows Başlangıç Desteği (`src/core/sys.rs`):** Yönetici yetkisi gerektirmeden `HKCU\...\Run` üzerinden PC açılışında sessiz otomatik başlatma.
+- **Sıfır Port Çakışmalı Akıllı GUI Bağlantısı (`src/server/daemon_client.rs`, `src/ui/mobile_tab.rs`):**
+  - Masaüstü GUI açıldığında çalışan arka plan servisini otomatik algılar ve ona bağlanır; pencere (`X`) kapatıldığında yalnızca GUI kapanır (RAM/GPU serbest kalır), arka plan servisi telefondan gelecek işler için çalışmaya devam eder.
+  - Uzaktan yönetim uç noktaları eklendi (`POST /api/shutdown`, `POST /api/rotate-token`, `GET /api/status` içinde `mode` alanı).
+- **Akıllı Güç Yönetimi (`src/server/jobs.rs`):** Sürekli uyanık tutma kapalıyken bile telefondan iş geldiğinde dönüşüm süresince PC uykusu geçici olarak engellenir, kuyruk boşalınca serbest bırakılır.
+
+## [1.4.4] - 2026-12-22
+
+### Performans & Hata Düzeltmeleri
+- **Büyük PDF → TXT/MD/HTML/XLSX 50x Hızlandı (`src/converters/pdf_to_pptx.rs`):** `extract_pdf_text_smart` içinde tek bir boş/kapak sayfası (`< 20` karakter) bulunduğunda tüm PDF'i 200 DPI PNG'ye render eden performans hatası giderildi; artık yalnızca gerçekten boş/taranmış sayfa numaraları (`ocr_page_spec`) render edilip WinRT OCR'a verilir.
+
+## [1.4.3] - 2026-12-22
+
+### Performans İyileştirmeleri
+- **Görsel → Word (`DOCX`) 100x Hızlandı (`src/server/mod.rs`):** Mobil PWA'da `JPG/PNG → DOCX` için varsayılan motor hızlı **Windows Yerel OCR (~0.5s)** yapıldı; yerel VLM (`qwen3-vl:8b`, 15–53s) yalnızca tablo/yapısal çıkarım (`XLSX`, `CSV`, `JSON`) için otomatik önerilir (kullanıcı el yazısı/bozuk fotoğraf için VLM'i yine tek tıkla açabilir).
+- **`PDF → PPTX (EditableText)` Arka Plan Hızı & Boyutu (`src/converters/pdf_to_pptx.rs`):** Span-bazlı döngü yerine tek `page.rect` redaction + `150 DPI` JPEG (`jpg_quality=90`) arka plan kullanıldı (~1.5x daha hızlı, ~4x daha küçük PPTX).
+
+## [1.4.2] - 2026-12-22
+
+### Düzeltilenler & İyileştirilenler
+- **`PDF → PPTX (EditableText)` Motoru Yeniden Tasarlandı (`src/converters/pdf_to_pptx.rs`, `src/converters/ooxml_writer.rs`):**
+  - **Görseller, logolar, bayrak ve diyagramlar artık korunuyor:** `PyMuPDF` redaction (`PDF_REDACT_IMAGE_NONE` + `PDF_REDACT_LINE_ART_NONE`) ile PDF metinleri temizlenmiş arka plan görseli üretilir ve `editable_include_background = true` varsayılan yapıldı.
+  - **Üst üste binme ve sütun yığılması giderildi:** PyMuPDF ham blokları yerine yatay çakışma + dikey boşluk + font/renk uyumu kontrol eden satır-temelli `group_lines_into_boxes` algoritması eklendi.
+  - **Kelime kırılması ve kesilme giderildi (`4.Haft\na`, `1/13`):** `bodyPr` iç boşlukları sıfırlandı (`lIns=rIns=tIns=bIns=0`), kutu genişliklerine `+%14` (en az `+16 pt`) güvenli marj ve tek satır kısa kutularda `wrap="none"` eklendi.
+  - **Satır içi stiller & font adları:** Karışık kalın/italik/renkli span'lar gerçek `<a:r>` run olarak yazılır; `ABCDEE+Arial-BoldMT` / `Helvetica` gibi PDF alt-küme font adları Windows uyumlu `Arial` / `Times New Roman` / `Calibri` olarak normalize edilir.
+- **Proje Anayasası & Kalıcı Hafıza (`AGENTS.md`):** Tüm 14 motorun görev dağılımı, mimari sınırlar ve doğrulanmış düzeltmeler proje köküne kalıcı hafıza olarak kaydedildi.
+
+## [1.4.1] - 2026-12-22
+
+### İyileştirilenler
+- **Dosya-Öncelikli Mobil PWA Arayüzü (`src/server/mobile_ui.html`, `src/server/mod.rs`):**
+  - İş akışı tersine çevrildi: önce kamera/dosya seçilir, format otomatik algılanır (görsellerde anlık küçük önizleme), ardından `/api/targets?exts=...` ile yalnızca o dosya türüne (veya çoklu dosya ortak kümesine) uygun hedefler dinamik kartlar halinde sunulur.
+  - Bağlama duyarlı ayarlar: VLM + özel istem, PowerPoint slayt modu ve DPI seçenekleri yalnızca ilgili hedef seçiliyken görünür.
+  - Gerçek `XHR upload.onprogress` yükleme yüzde çubuğu, dönüşüm bitince ana ekranda anında yeşil **Hazır (İndir / Paylaş)** kartı, 3 sekmeli alt gezinme çubuğu (**Dönüştür · İşler · PC & Motorlar**), `14/14` motorun canlı listesi ve Koyu/Açık tema geçişi eklendi.
+- **Konfigürasyon Dayanıklılığı (`src/core/config.rs`):** `load_config` UTF-8 BOM önekini güvenli biçimde temizler.
+
+## [1.4.0] - 2026-12-22
+
+### Eklenenler
+- **Dahili Mobil Erişim Sunucusu & Tailscale PWA (`src/server/`, `src/ui/mobile_tab.rs`):**
+  - Tek `.exe` içine gömülü hafif HTTP sunucusu (`tiny_http`) ve sıfır dış bağımlılıklı mobil PWA arayüzü (`manifest.json`, uygulama ikonu, kamera ile doğrudan fiş/belge tarama, 4 hızlı preset, `navigator.share` paylaşım).
+  - Otomatik Tailscale algılama (`tailscale status --json` / `tailscale ip -4`) + yerel Wi-Fi IP tespiti + anlık QR kod (GUI texture ve CLI Unicode QR).
+  - Güvenlik: Varsayılan **Sadece Tailscale** erişim modu, `HttpOnly` çerezli token doğrulama, tek tıkla erişim kodu yenileme ("tüm cihazları çıkar") ve path traversal dosya adı temizliği.
+  - Asenkron, tek sıralı arka plan iş kuyruğu (`Office COM` ve `Ollama VRAM` çakışmasını önler), çoklu çıktılarda otomatik ZIP paketleme ve 24 saat otomatik geçici dosya temizliği (TTL).
+  - Win32 `SetThreadExecutionState` ile sunucu açıkken opsiyonel **PC Uyku Modu Engelleme** ve `on_exit` kapanış temizliği.
+  - Yeni **GUI "Mobil Erişim"** sekmesi ve headless **`omni-convert serve`** CLI alt komutu.
+
+## [1.3.3] - 2026-12-22
+
+### Eklenenler
+- **Merkezi Süreç Koruyucu ve Güvenli Dosya Açıcı (`src/core/sys.rs`):**
+  - Windows'ta PowerShell/`open::that` yerine doğrudan Win32 `ShellExecuteW` ve klasörlerde `explorer.exe` kullanılarak bloklanma ve çoklu "Birlikte aç" spam'i giderildi (varsayılan uygulama yoksa en fazla 1 kez iletişim kutusu açılır; çoklu/klasör dönüşümünde yalnızca çıktı klasörü bir kez açılır).
+  - `ChildGuard` / `kill_all_children` ile tüm dış alt süreçler (Office COM, OCR, LibreOffice, Pandoc, Poppler, PyMuPDF, Edge, winget, ollama pull) izlenir ve pencere kapatıldığında (`on_exit`) temizlenir.
+  - `on_exit` içine otomatik ayar kaydı (`save_config`) ve kısa zaman aşımılı VRAM boşaltma (`unload_model_fast`) eklendi.
+
+### Düzeltilenler
+- **Y-1 (`office_com.rs`):** Word COM → HTML dönüşümlerinde `$doc.WebOptions.Encoding = 65001` ve `Windows-1254 → UTF-8` + `charset=utf-8` normalizasyonu eklendi (`docx/doc/rtf/odt → html` Türkçe bozulması giderildi).
+- **Y-2 (`vlm.rs`, `router.rs`):** VLM tablo çıkarım istemi `{"rows": [...]}` nesne şemasına güncellendi ve tek anahtarlı dizi açıcı (`unwrap_single_array`) eklendi (Görsel → CSV/XLSX satır kaybı giderildi).
+- **Y-3 (`office_com.rs`):** Excel COM kapanışında `EXCEL.EXE` sonlandırması `GC::WaitForPendingFinalizers` öncesine alınarak ~62 sn gecikme ~1–3 sn düzeyine indirildi.
+- **O-1 (`pdf_tools.rs`):** `rotate_pdf` 90° katı olmayan geçersiz açıları (`45°` vb.) reddeder.
+- **O-2 (`pdf_to_pptx.rs`):** Taranmış `PDF → PPTX` (Hibrit + Notlar) yolunda `--vlm` desteği (`fill_notes_with_vlm`) ve otomatik OCR yedeği eklendi.
+- **O-3 (`router.rs`):** `PDF → ODT / DOC` dönüşümleri Saf Rust DOCX ara adımı + Word COM / LibreOffice köprüsüyle çalışır hale getirildi.
+- **O-4 (`router.rs`):** Edge/Chrome Headless geçici HTML dosyaları orijinal dosya adıyla geçici alt klasörde üretilir ve `<title>` yoksa otomatik eklenir (`omni_<uuid>.html` başlık sızıntısı giderildi).
+- **O-5 (`pdf_tools.rs`):** `merge_pdfs` içindeki `unwrap()` çağrıları güvenli hata dönüşüne çevrildi.
+- **O-6 (`types.rs`, `router.rs`, `pdf_tools.rs`):** Geçersiz `--pages` aralıklarını (`abc`, `3-1`, `0`, `1--2`) yakalayan `validate_page_spec` doğrulaması eklendi.
+- **D-1 (`installer.rs`):** Windows Dil ayarları açılışı `open::that_detached` olarak güncellendi.
+
+### Bilinen Davranış
+- Uygulama içinden başlatılan `ollama serve` yerel sistem servisi olarak arka planda açık kalır (yalnızca aktif `ollama pull` ve dönüşüm alt süreçleri kapanışta sonlandırılır).
+
 ## [1.3.2] - 2026-12-22
 
 ### Düzeltilenler

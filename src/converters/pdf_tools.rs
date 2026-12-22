@@ -1,5 +1,5 @@
 use crate::converters::image_ops::{image_to_jpeg_bytes, load_and_transform};
-use crate::core::types::{parse_page_range, ConversionOptions};
+use crate::core::types::{parse_page_range, validate_page_spec, ConversionOptions};
 use anyhow::{anyhow, Context, Result};
 use lopdf::content::{Content, Operation};
 use lopdf::{dictionary, Document, Object, ObjectId, Stream};
@@ -162,11 +162,9 @@ pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<()> {
         }
     }
 
-    let pages_id = pages_object
-        .as_ref()
-        .ok_or_else(|| anyhow!("PDF Pages kök nesnesi bulunamadı"))?
-        .0;
-    let mut pages_dict = pages_object.unwrap().1.as_dict()?.clone();
+    let (pages_id, pages_obj) = pages_object
+        .ok_or_else(|| anyhow!("PDF Pages kök nesnesi bulunamadı"))?;
+    let mut pages_dict = pages_obj.as_dict()?.clone();
 
     let mut kids = Vec::new();
     for (object_id, object) in documents_pages {
@@ -180,11 +178,9 @@ pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<()> {
     pages_dict.set("Kids", kids);
     merged.objects.insert(pages_id, Object::Dictionary(pages_dict));
 
-    let catalog_id = catalog_object
-        .as_ref()
-        .ok_or_else(|| anyhow!("PDF Catalog kök nesnesi bulunamadı"))?
-        .0;
-    let mut catalog_dict = catalog_object.unwrap().1.as_dict()?.clone();
+    let (catalog_id, catalog_obj) = catalog_object
+        .ok_or_else(|| anyhow!("PDF Catalog kök nesnesi bulunamadı"))?;
+    let mut catalog_dict = catalog_obj.as_dict()?.clone();
     catalog_dict.set("Pages", pages_id);
     catalog_dict.remove(b"Outlines");
     merged
@@ -203,6 +199,7 @@ pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<()> {
 
 /// PDF'ten seçili sayfa aralığını ayıklar ("1-3,5")
 pub fn split_pdf(input: &Path, page_spec: &str, output: &Path) -> Result<usize> {
+    validate_page_spec(page_spec)?;
     let mut doc = Document::load(input)
         .with_context(|| format!("PDF açılamadı: {}", input.display()))?;
     let pages = doc.get_pages();
@@ -225,6 +222,12 @@ pub fn split_pdf(input: &Path, page_spec: &str, output: &Path) -> Result<usize> 
 
 /// PDF sayfalarını 90/180/270 derece döndürür
 pub fn rotate_pdf(input: &Path, deg: i64, page_spec: &str, output: &Path) -> Result<usize> {
+    if deg.rem_euclid(90) != 0 {
+        return Err(anyhow!(
+            "Döndürme açısı 90'ın katı olmalıdır (90, 180, 270)"
+        ));
+    }
+    validate_page_spec(page_spec)?;
     let mut doc = Document::load(input)
         .with_context(|| format!("PDF açılamadı: {}", input.display()))?;
     let pages = doc.get_pages();

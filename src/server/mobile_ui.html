@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#090d16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>OmniConvert Mobil</title>
+<style>
+:root{
+  --bg:#090d16;--bg2:#111827;--card:#131b2e;--card2:#1a243b;--bd:#24314d;--bd2:#33466b;
+  --txt:#f8fafc;--mut:#94a3b8;--dim:#64748b;--acc:#3b82f6;--acc2:#2563eb;--acc-soft:rgba(59,130,246,.15);
+  --ok:#10b981;--ok-soft:rgba(16,185,129,.16);--warn:#f59e0b;--warn-soft:rgba(245,158,11,.16);
+  --err:#ef4444;--err-soft:rgba(239,68,68,.16);--nav-bg:rgba(13,19,34,.94);--shadow:0 8px 24px rgba(0,0,0,.26);
+}
+body.light{
+  --bg:#f1f5f9;--bg2:#ffffff;--card:#ffffff;--card2:#f8fafc;--bd:#e2e8f0;--bd2:#cbd5e1;
+  --txt:#0f172a;--mut:#475569;--dim:#94a3b8;--acc:#2563eb;--acc2:#1d4ed8;--acc-soft:rgba(37,99,235,.10);
+  --ok:#059669;--ok-soft:rgba(5,150,105,.12);--warn:#d97706;--warn-soft:rgba(217,119,6,.12);
+  --err:#dc2626;--err-soft:rgba(220,38,38,.12);--nav-bg:rgba(255,255,255,.95);--shadow:0 6px 20px rgba(15,23,42,.07);
+}
+*,*::before,*::after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{width:100%;max-width:100%;overflow-x:hidden;-webkit-text-size-adjust:100%}
+body{
+  margin:0;width:100%;max-width:100%;overflow-x:hidden;
+  background:var(--bg);color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,sans-serif;
+  min-height:100dvh;
+}
+.shell{
+  width:100%;max-width:680px;margin:0 auto;
+  padding:calc(8px + env(safe-area-inset-top,0px)) 14px calc(90px + env(safe-area-inset-bottom,12px));
+}
+
+/* Header */
+header{display:flex;align-items:center;justify-content:space-between;padding:8px 2px 14px;gap:10px;width:100%}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.brand img{width:36px;height:36px;border-radius:10px;flex-shrink:0;box-shadow:0 4px 12px rgba(59,130,246,.24)}
+.brand-t{min-width:0;flex:1}
+.brand-t h1{margin:0;font-size:17px;font-weight:750;letter-spacing:-.01em;line-height:1.2}
+.brand-t .sub{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.pill{
+  font-size:11.5px;font-weight:650;padding:6px 10px;border-radius:999px;
+  background:var(--card);border:1px solid var(--bd);color:var(--mut);
+  display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap;
+}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--err);flex-shrink:0}
+.dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+
+/* Cards & Section Headers */
+.card{
+  background:var(--card);border:1px solid var(--bd);border-radius:18px;
+  padding:15px;margin-bottom:12px;box-shadow:var(--shadow);width:100%;overflow:hidden;
+}
+.sec-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin:0 0 12px;min-width:0;
+}
+.sec-title{
+  font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;
+  color:var(--mut);font-weight:700;min-width:0;
+}
+.sec-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+
+/* Hero Picker */
+.hero{
+  text-align:center;padding:20px 14px 16px;
+  border:1.5px dashed var(--bd2);border-radius:16px;
+  background:linear-gradient(180deg,var(--acc-soft),transparent 78%);
+}
+.hero-ic{
+  width:46px;height:46px;border-radius:14px;background:var(--acc-soft);color:var(--acc);
+  display:inline-flex;align-items:center;justify-content:center;margin-bottom:10px;
+}
+.hero h2{margin:0 0 6px;font-size:clamp(15.5px,4.2vw,18px);font-weight:750;line-height:1.25}
+.hero p{margin:0 0 16px;font-size:12.5px;color:var(--mut);line-height:1.45;max-width:38ch;margin-inline:auto}
+.hero-btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}
+
+/* Buttons (hiçbir sınıf çakışması yok) */
+.btn{
+  border:none;border-radius:13px;padding:13px 12px;min-height:46px;
+  font-size:14px;font-weight:650;line-height:1.2;letter-spacing:0;text-transform:none;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  color:#fff;background:var(--acc);transition:transform .08s,opacity .15s,background .15s;
+  text-decoration:none;white-space:nowrap;
+}
+.btn svg{flex-shrink:0}
+.btn:active{transform:scale(.98)}
+.btn-ghost{background:var(--card2);border:1px solid var(--bd);color:var(--txt)}
+.btn-ok{background:var(--ok);color:#fff}
+.btn-danger{background:var(--err-soft);color:var(--err);border:1px solid rgba(239,68,68,.28)}
+.btn-sm{padding:7px 12px;min-height:34px;font-size:12.5px;border-radius:10px}
+.btn-full{width:100%;padding:15px;min-height:50px;font-size:15px;border-radius:14px}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+
+/* Selected files list */
+.file-item{
+  display:flex;align-items:center;gap:10px;background:var(--card2);
+  border:1px solid var(--bd);border-radius:13px;padding:9px 10px;margin-bottom:8px;min-width:0;
+}
+.thumb{
+  width:44px;height:44px;border-radius:10px;object-fit:cover;
+  background:var(--acc-soft);color:var(--acc);
+  display:flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:11px;flex-shrink:0;
+}
+.file-meta{flex:1;min-width:0}
+.file-name{font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-sub{font-size:11.5px;color:var(--mut);margin-top:3px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.tag{font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:6px;background:var(--acc-soft);color:var(--acc);white-space:nowrap}
+.rm-btn{
+  background:transparent;border:none;color:var(--mut);font-size:20px;line-height:1;
+  width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;border-radius:8px;flex-shrink:0;
+}
+.rm-btn:hover{background:var(--err-soft);color:var(--err)}
+
+/* Target Grid */
+.targets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%}
+.tcard{
+  background:var(--card2);border:1.5px solid var(--bd);border-radius:13px;
+  padding:11px 12px;text-align:left;color:var(--txt);cursor:pointer;
+  transition:.14s;min-width:0;width:100%;
+}
+.tcard.active{border-color:var(--acc);background:var(--acc-soft);box-shadow:0 0 0 1px var(--acc)}
+.tcard-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.tcard b{font-size:14.5px;font-weight:750}
+.tcard .ai-pill{
+  font-size:10px;font-weight:700;padding:2px 6px;border-radius:999px;
+  background:var(--warn-soft);color:var(--warn);white-space:nowrap;flex-shrink:0;
+}
+.tcard span{
+  display:block;font-size:11.5px;color:var(--mut);margin-top:3px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+
+/* Context options */
+.opt-box{background:var(--card2);border:1px solid var(--bd);border-radius:13px;padding:12px;margin-top:10px}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chip{
+  background:var(--card);border:1px solid var(--bd);color:var(--mut);
+  padding:7px 11px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;
+}
+.chip.active{background:var(--acc-soft);border-color:var(--acc);color:var(--acc)}
+.sw-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:13px;font-weight:600;cursor:pointer}
+input[type=text],input[type=password]{
+  width:100%;background:var(--card);color:var(--txt);border:1px solid var(--bd);
+  border-radius:10px;padding:11px 12px;font-size:14px;margin-top:8px;outline:none;
+}
+input[type=text]:focus,input[type=password]:focus{border-color:var(--acc)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);flex-shrink:0}
+
+/* Progress */
+.prog-wrap{margin-top:8px;background:var(--card2);border-radius:999px;height:8px;overflow:hidden;border:1px solid var(--bd)}
+.prog-bar{height:100%;width:0;background:linear-gradient(90deg,var(--acc),#60a5fa);transition:width .15s}
+
+/* Ready banner */
+.ready-card{background:var(--ok-soft);border:1.5px solid var(--ok);border-radius:16px;padding:14px;margin-bottom:12px}
+.ready-card h3{margin:0 0 4px;font-size:15px;color:var(--ok)}
+.ready-card p{margin:0 0 10px;font-size:12.5px;color:var(--txt);overflow-wrap:anywhere}
+
+/* Jobs list */
+.job{background:var(--card2);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:8px;min-width:0}
+.job-top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start;min-width:0}
+.job-name{font-size:13.5px;font-weight:650;overflow-wrap:anywhere;min-width:0;flex:1}
+.badge{font-size:11px;padding:3px 9px;border-radius:999px;font-weight:700;white-space:nowrap;flex-shrink:0}
+.b-queued,.b-running{background:var(--warn-soft);color:var(--warn)}
+.b-done{background:var(--ok-soft);color:var(--ok)}
+.b-failed{background:var(--err-soft);color:var(--err)}
+.meta{font-size:11.5px;color:var(--mut);margin:5px 0 9px;overflow-wrap:anywhere;line-height:1.4}
+.err-txt{font-size:12px;color:var(--err);margin:4px 0 8px;overflow-wrap:anywhere}
+
+/* Engine rows — sıfır taşma! */
+.eng-row{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:10px 0;border-bottom:1px solid var(--bd);gap:12px;min-width:0;width:100%;
+}
+.eng-row:last-child{border-bottom:none}
+.eng-info{min-width:0;flex:1}
+.eng-name{font-size:13.5px;font-weight:650;line-height:1.3;overflow-wrap:anywhere}
+.eng-detail{
+  font-size:11.5px;color:var(--mut);margin-top:2px;line-height:1.35;
+  overflow-wrap:anywhere;word-break:break-word;
+}
+
+/* Bottom Navigation — her zaman tam viewport genişliğinde sabit ve ortalı */
+.bnav-wrap{
+  position:fixed;left:0;right:0;bottom:0;width:100%;z-index:40;
+  background:var(--nav-bg);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--bd);
+  padding-bottom:env(safe-area-inset-bottom,6px);
+}
+.bnav{
+  width:100%;max-width:680px;margin:0 auto;
+  display:grid;grid-template-columns:repeat(3,1fr);padding:6px 8px;
+}
+.bnav button{
+  background:none;border:none;color:var(--mut);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:3px;padding:6px 4px;font-size:11px;font-weight:650;cursor:pointer;
+  position:relative;border-radius:10px;min-width:0;
+}
+.bnav button.active{color:var(--acc)}
+.bnav .nbadge{
+  position:absolute;top:2px;right:calc(50% - 22px);
+  background:var(--acc);color:#fff;font-size:10px;font-weight:700;
+  min-width:17px;height:17px;line-height:17px;border-radius:999px;padding:0 5px;
+}
+
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.toast{
+  position:fixed;bottom:84px;left:50%;transform:translateX(-50%);
+  background:#0f172a;border:1px solid var(--bd2);color:#fff;
+  padding:10px 16px;border-radius:12px;font-size:13px;display:none;
+  z-index:60;max-width:calc(100vw - 28px);text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.4);
+}
+.hidden{display:none!important}
+
+/* Tablet & Geniş Ekranlar */
+@media (min-width:640px){
+  .shell{padding-inline:20px}
+  .targets{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+/* Çok Dar Ekranlar (<350px) */
+@media (max-width:350px){
+  .hero-btns{grid-template-columns:1fr}
+  .targets{grid-template-columns:1fr}
+  .btn{font-size:13.5px}
+}
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <header>
+    <div class="brand">
+      <img src="/icon.png" alt="OmniConvert">
+      <div class="brand-t">
+        <h1>OmniConvert</h1>
+        <div id="subInfo" class="sub">PC bağlantısı kontrol ediliyor...</div>
+      </div>
+    </div>
+    <div class="pill"><span id="dot" class="dot"></span><span id="statusTxt">Bağlanıyor</span></div>
+  </header>
+
+  <div id="authBox" class="card hidden">
+    <div class="sec-head"><span class="sec-title">Erişim Doğrulama</span></div>
+    <p style="font-size:13px;color:var(--mut);margin:0 0 8px">PC'deki OmniConvert → Mobil Erişim ekranındaki QR kodu okutun veya erişim kodunu girin:</p>
+    <input id="pinInput" type="password" placeholder="Erişim kodu">
+    <button class="btn btn-full" style="margin-top:10px" onclick="login()">Bağlan</button>
+  </div>
+
+  <main id="appMain">
+    <!-- SEKME 1: DÖNÜŞTÜR -->
+    <section id="tabConvert">
+      <div id="readyBanner" class="ready-card hidden"></div>
+
+      <input id="camInp" type="file" accept="image/*" capture="environment" class="hidden" onchange="onFilesAdded(this.files);this.value=''">
+      <input id="fileInp" type="file" multiple class="hidden" onchange="onFilesAdded(this.files);this.value=''">
+
+      <div class="card">
+        <div class="sec-head">
+          <span class="sec-title">1 · Dosya veya Fotoğraf Seç</span>
+          <button id="clearFilesBtn" class="btn btn-ghost btn-sm hidden" onclick="clearSelected()">Temizle</button>
+        </div>
+
+        <div id="heroEmpty" class="hero">
+          <div class="hero-ic">
+            <svg width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <h2>Dosyanı seç, formatı ben algılayayım</h2>
+          <p>Fotoğraf, PDF, Word, Excel, PowerPoint, CSV veya JSON — yüklediğin dosyaya göre en uygun hedefleri otomatik çıkarırım.</p>
+          <div class="hero-btns">
+            <button class="btn" onclick="document.getElementById('camInp').click()">
+              <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              Kamera
+            </button>
+            <button class="btn btn-ghost" onclick="document.getElementById('fileInp').click()">
+              <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+              Dosya / Galeri
+            </button>
+          </div>
+        </div>
+
+        <div id="selectedWrap" class="hidden">
+          <div id="selectedList"></div>
+          <div class="hero-btns" style="margin-top:8px">
+            <button class="btn btn-ghost btn-sm" onclick="document.getElementById('camInp').click()">+ Fotoğraf</button>
+            <button class="btn btn-ghost btn-sm" onclick="document.getElementById('fileInp').click()">+ Dosya Ekle</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ADIM 2: DİNAMİK HEDEF SEÇİMİ -->
+      <div id="step2Card" class="card hidden">
+        <div class="sec-head">
+          <span class="sec-title">2 · Neye Dönüştürelim?</span>
+          <span id="detectedBadge" class="tag"></span>
+        </div>
+        <div id="targetsGrid" class="targets"></div>
+
+        <div id="optVlm" class="opt-box hidden">
+          <label class="sw-row">
+            <span>Yerel Yapay Zeka (Qwen3-VL) Kullan</span>
+            <input id="vlmChk" type="checkbox">
+          </label>
+          <input id="promptInp" type="text" placeholder="Opsiyonel özel istem (ör. KDV ve genel toplamı çıkar)">
+        </div>
+
+        <div id="optPptx" class="opt-box hidden">
+          <div style="font-size:12px;color:var(--mut);font-weight:650">PowerPoint Dönüşüm Modu</div>
+          <div class="chips" id="pptxChips">
+            <button class="chip active" data-val="hybrid" onclick="pickChip('pptx',this)">Hibrit + Notlar</button>
+            <button class="chip" data-val="editable" onclick="pickChip('pptx',this)">Düzenlenebilir</button>
+            <button class="chip" data-val="exact" onclick="pickChip('pptx',this)">Birebir Görsel</button>
+          </div>
+        </div>
+
+        <div id="optDpi" class="opt-box hidden">
+          <div style="font-size:12px;color:var(--mut);font-weight:650">Çözünürlük (DPI)</div>
+          <div class="chips" id="dpiChips">
+            <button class="chip" data-val="150" onclick="pickChip('dpi',this)">150 DPI (Hızlı)</button>
+            <button class="chip active" data-val="200" onclick="pickChip('dpi',this)">200 DPI (Önerilen)</button>
+            <button class="chip" data-val="300" onclick="pickChip('dpi',this)">300 DPI (Ultra Net)</button>
+          </div>
+        </div>
+
+        <div id="uploadProgWrap" class="hidden" style="margin-top:12px">
+          <div class="row" style="justify-content:space-between;font-size:12px;color:var(--mut)">
+            <span id="uploadProgTxt" style="overflow-wrap:anywhere">Yükleniyor...</span>
+            <span id="uploadProgPct">0%</span>
+          </div>
+          <div class="prog-wrap"><div id="uploadProgBar" class="prog-bar"></div></div>
+        </div>
+
+        <button id="convertBtn" class="btn btn-full" style="margin-top:14px" onclick="startConvert()">Dönüştür →</button>
+      </div>
+    </section>
+
+    <!-- SEKME 2: İŞLER -->
+    <section id="tabJobs" class="hidden">
+      <div class="card">
+        <div class="sec-head">
+          <span class="sec-title">Dönüşüm Kuyruğu</span>
+          <div class="sec-actions">
+            <button class="btn btn-ghost btn-sm" onclick="loadJobs()">Yenile</button>
+            <button class="btn btn-danger btn-sm" onclick="clearAllJobs()">Temizle</button>
+          </div>
+        </div>
+        <div id="jobsList" style="font-size:13px;color:var(--mut)">Henüz mobil iş yok.</div>
+      </div>
+    </section>
+
+    <!-- SEKME 3: DURUM & MOTORLAR -->
+    <section id="tabStatus" class="hidden">
+      <div class="card">
+        <div class="sec-head"><span class="sec-title">Görünüm</span></div>
+        <div class="row" style="justify-content:space-between;flex-wrap:nowrap">
+          <div style="min-width:0">
+            <div style="font-size:14px;font-weight:650">Tema</div>
+            <div style="font-size:12px;color:var(--mut)">Koyu veya açık arayüz arasında geç</div>
+          </div>
+          <button id="themeBtn" class="btn btn-ghost btn-sm" onclick="toggleTheme()">Açık Tema</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="sec-head"><span class="sec-title">PC Sunucu & Motorlar</span></div>
+        <div id="pcSummary" style="font-size:12.5px;color:var(--mut);margin-bottom:10px;line-height:1.45;overflow-wrap:anywhere">Yükleniyor...</div>
+        <div id="enginesList"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ALT GEZİNME ÇUBUĞU -->
+<div class="bnav-wrap" id="bottomNav">
+  <nav class="bnav">
+    <button id="navConvert" class="active" onclick="switchTab('convert')">
+      <svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+      <span>Dönüştür</span>
+    </button>
+    <button id="navJobs" onclick="switchTab('jobs')">
+      <svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="13" y2="13"/></svg>
+      <span>İşler</span>
+      <span id="jobsBadge" class="nbadge hidden">0</span>
+    </button>
+    <button id="navStatus" onclick="switchTab('status')">
+      <svg width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+      <span>PC & Motorlar</span>
+    </button>
+  </nav>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+if(location.search.includes('t=')){history.replaceState({},'',location.pathname);}
+
+function applyTheme(mode){
+  document.body.classList.toggle('light',mode==='light');
+  $('themeBtn').textContent=mode==='light'?'Koyu Tema':'Açık Tema';
+  localStorage.setItem('omni_theme',mode);
+}
+function toggleTheme(){applyTheme(document.body.classList.contains('light')?'dark':'light');}
+applyTheme(localStorage.getItem('omni_theme')||'dark');
+
+let selectedFiles=[];
+let availableTargets=[];
+let activeTarget=null;
+let optPptx='hybrid';
+let optDpi='200';
+let trackingJobIds=new Set();
+let isUploading=false;
+
+function toast(msg){const t=$('toast');t.textContent=msg;t.style.display='block';clearTimeout(t._tm);t._tm=setTimeout(()=>t.style.display='none',3000);}
+
+function switchTab(name){
+  ['tabConvert','tabJobs','tabStatus'].forEach(id=>$(id).classList.add('hidden'));
+  ['navConvert','navJobs','navStatus'].forEach(id=>$(id).classList.remove('active'));
+  if(name==='convert'){$('tabConvert').classList.remove('hidden');$('navConvert').classList.add('active');}
+  if(name==='jobs'){$('tabJobs').classList.remove('hidden');$('navJobs').classList.add('active');loadJobs();}
+  if(name==='status'){$('tabStatus').classList.remove('hidden');$('navStatus').classList.add('active');checkStatus();}
+  window.scrollTo({top:0,behavior:'instant'});
+}
+
+function fmtSize(b){
+  if(b>=1048576)return (b/1048576).toFixed(2)+' MB';
+  if(b>=1024)return (b/1024).toFixed(1)+' KB';
+  return b+' B';
+}
+
+function fileExt(name){
+  const i=name.lastIndexOf('.');
+  return i>0?name.slice(i+1).toLowerCase():'';
+}
+
+async function onFilesAdded(fileList){
+  if(!fileList||!fileList.length)return;
+  for(const f of fileList){
+    const ext=fileExt(f.name)||'jpg';
+    const isImg=/^(jpg|jpeg|png|webp|bmp|gif|tif|tiff|ico)$/.test(ext)||(f.type&&f.type.startsWith('image/'));
+    const url=isImg?URL.createObjectURL(f):null;
+    selectedFiles.push({file:f,url,ext});
+  }
+  renderSelectedFiles();
+  await fetchSmartTargets();
+}
+
+function removeFile(idx){
+  const item=selectedFiles[idx];
+  if(item&&item.url)URL.revokeObjectURL(item.url);
+  selectedFiles.splice(idx,1);
+  renderSelectedFiles();
+  if(selectedFiles.length)fetchSmartTargets();
+  else $('step2Card').classList.add('hidden');
+}
+
+function clearSelected(){
+  selectedFiles.forEach(x=>{if(x.url)URL.revokeObjectURL(x.url);});
+  selectedFiles=[];
+  renderSelectedFiles();
+  $('step2Card').classList.add('hidden');
+}
+
+function renderSelectedFiles(){
+  const has=selectedFiles.length>0;
+  $('heroEmpty').classList.toggle('hidden',has);
+  $('selectedWrap').classList.toggle('hidden',!has);
+  $('clearFilesBtn').classList.toggle('hidden',!has);
+  $('selectedList').innerHTML=selectedFiles.map((item,i)=>`
+    <div class="file-item">
+      ${item.url
+        ? `<img class="thumb" src="${item.url}" alt="">`
+        : `<div class="thumb">${esc(item.ext.toUpperCase()||'DOSYA')}</div>`}
+      <div class="file-meta">
+        <div class="file-name">${esc(item.file.name)}</div>
+        <div class="file-sub">
+          <span class="tag">${esc(item.ext.toUpperCase())}</span>
+          <span>${fmtSize(item.file.size)}</span>
+        </div>
+      </div>
+      <button class="rm-btn" onclick="removeFile(${i})" title="Kaldır">×</button>
+    </div>
+  `).join('');
+}
+
+async function fetchSmartTargets(){
+  const exts=[...new Set(selectedFiles.map(x=>x.ext))].join(',');
+  try{
+    const r=await fetch(`/api/targets?exts=${encodeURIComponent(exts)}`);
+    if(!r.ok)return;
+    const d=await r.json();
+    availableTargets=d.targets||[];
+    $('detectedBadge').textContent=d.recognized
+      ? (selectedFiles.length>1?`${selectedFiles.length} Dosya`:`${d.source_ext} · ${d.source_category}`)
+      : 'Desteklenmiyor';
+    $('step2Card').classList.remove('hidden');
+
+    if(!availableTargets.length){
+      $('targetsGrid').innerHTML='<div style="grid-column:1/-1;font-size:13px;color:var(--err)">Bu dosya türü için uyumlu hedef bulunamadı.</div>';
+      activeTarget=null;
+      updateConvertUi();
+      return;
+    }
+
+    if(!activeTarget||!availableTargets.some(t=>t.ext===activeTarget.ext)){
+      activeTarget=availableTargets[0];
+    }else{
+      activeTarget=availableTargets.find(t=>t.ext===activeTarget.ext);
+    }
+    renderTargets();
+    updateConvertUi();
+  }catch(e){toast('Hedefler alınamadı');}
+}
+
+function renderTargets(){
+  $('targetsGrid').innerHTML=availableTargets.map(t=>{
+    const sel=activeTarget&&activeTarget.ext===t.ext;
+    return `<button class="tcard ${sel?'active':''}" onclick="selectTarget('${t.ext}')">
+      <div class="tcard-top">
+        <b>${esc(t.short)}</b>
+        ${t.vlm_recommended?'<span class="ai-pill">AI</span>':''}
+      </div>
+      <span>${esc(t.hint)}</span>
+    </button>`;
+  }).join('');
+}
+
+function selectTarget(ext){
+  activeTarget=availableTargets.find(t=>t.ext===ext)||null;
+  renderTargets();
+  updateConvertUi();
+}
+
+function updateConvertUi(){
+  const btn=$('convertBtn');
+  if(!activeTarget||!selectedFiles.length){
+    btn.disabled=true;
+    btn.textContent='Hedef Seçin';
+    $('optVlm').classList.add('hidden');
+    $('optPptx').classList.add('hidden');
+    $('optDpi').classList.add('hidden');
+    return;
+  }
+  btn.disabled=isUploading;
+  const n=selectedFiles.length;
+  btn.textContent=n>1
+    ? `${n} Dosyayı ${activeTarget.short}'e Dönüştür →`
+    : `${activeTarget.short}'e Dönüştür →`;
+
+  $('optVlm').classList.toggle('hidden',!activeTarget.supports_vlm);
+  if(activeTarget.supports_vlm){$('vlmChk').checked=!!activeTarget.vlm_recommended;}
+  $('optPptx').classList.toggle('hidden',!activeTarget.is_pdf_to_pptx);
+  $('optDpi').classList.toggle('hidden',!activeTarget.supports_dpi);
+}
+
+function pickChip(kind,el){
+  el.parentElement.querySelectorAll('.chip').forEach(c=>c.classList.remove('active'));
+  el.classList.add('active');
+  if(kind==='pptx')optPptx=el.dataset.val;
+  if(kind==='dpi')optDpi=el.dataset.val;
+}
+
+function uploadOneWithProgress(file,onPct){
+  return new Promise((resolve,reject)=>{
+    const fd=new FormData();
+    fd.append('target',activeTarget.ext);
+    fd.append('dpi',optDpi);
+    fd.append('pptx_mode',optPptx);
+    fd.append('vlm',(activeTarget.supports_vlm&&$('vlmChk').checked)?'true':'false');
+    const pr=$('promptInp').value.trim();
+    if(activeTarget.supports_vlm&&pr)fd.append('vlm_prompt',pr);
+    fd.append('file',file,file.name);
+
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST','/api/convert');
+    xhr.upload.onprogress=e=>{
+      if(e.lengthComputable)onPct(Math.round((e.loaded/e.total)*100));
+    };
+    xhr.onload=()=>{
+      try{
+        const d=JSON.parse(xhr.responseText||'{}');
+        if(xhr.status>=200&&xhr.status<300)resolve(d);
+        else reject(new Error(d.error||('HTTP '+xhr.status)));
+      }catch(e){reject(new Error('Yanıt okunamadı'));}
+    };
+    xhr.onerror=()=>reject(new Error('Bağlantı koptu'));
+    xhr.send(fd);
+  });
+}
+
+async function startConvert(){
+  if(!activeTarget||!selectedFiles.length||isUploading)return;
+  isUploading=true;
+  updateConvertUi();
+  $('uploadProgWrap').classList.remove('hidden');
+
+  let okCount=0;
+  for(let i=0;i<selectedFiles.length;i++){
+    const f=selectedFiles[i].file;
+    $('uploadProgTxt').textContent=`Gönderiliyor (${i+1}/${selectedFiles.length}): ${f.name}`;
+    $('uploadProgPct').textContent='0%';
+    $('uploadProgBar').style.width='0%';
+    try{
+      const job=await uploadOneWithProgress(f,pct=>{
+        $('uploadProgPct').textContent=pct+'%';
+        $('uploadProgBar').style.width=pct+'%';
+      });
+      if(job&&job.id)trackingJobIds.add(job.id);
+      okCount++;
+    }catch(err){
+      toast(`Hata (${f.name}): ${err.message}`);
+    }
+  }
+
+  isUploading=false;
+  $('uploadProgWrap').classList.add('hidden');
+  if(okCount>0){
+    toast(`${okCount} dosya PC kuyruğuna alındı`);
+    clearSelected();
+    loadJobs();
+  }else{
+    updateConvertUi();
+  }
+}
+
+async function login(){
+  const token=$('pinInput').value.trim();
+  if(!token)return;
+  const r=await fetch('/api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+  if(r.ok){$('authBox').classList.add('hidden');$('appMain').classList.remove('hidden');$('bottomNav').classList.remove('hidden');refreshAll();toast('Bağlantı kuruldu');}
+  else toast('Erişim kodu hatalı');
+}
+
+function shortDetail(detail){
+  if(!detail)return '';
+  // Çok uzun Windows WinGet yollarını okunabilir kısa biçime getir
+  if(detail.length>46&&(detail.includes('\\')||detail.includes('/'))){
+    const parts=detail.split(/[\\/]/).filter(Boolean);
+    if(parts.length>=3)return parts[0]+'\\…\\'+parts.slice(-2).join('\\');
+  }
+  return detail;
+}
+
+async function checkStatus(){
+  try{
+    const r=await fetch('/api/status');
+    if(r.status===401){
+      $('authBox').classList.remove('hidden');
+      $('appMain').classList.add('hidden');
+      $('bottomNav').classList.add('hidden');
+      $('dot').classList.remove('on');
+      $('statusTxt').textContent='Kod Gerekli';
+      return false;
+    }
+    const d=await r.json();
+    $('authBox').classList.add('hidden');
+    $('appMain').classList.remove('hidden');
+    $('bottomNav').classList.remove('hidden');
+    $('dot').classList.add('on');
+    $('statusTxt').textContent='Çevrimiçi';
+    $('subInfo').textContent=`${d.hostname||'PC'} · ${d.engines_ready}/${d.engines_total} Motor · ${d.vlm_ready?'VLM Hazır':'VLM Kapalı'}`;
+    $('pcSummary').textContent=`Ana Bilgisayar: ${d.hostname||'PC'} · Tailscale: ${d.tailscale_ip||'-'} · v${d.version} · Aktif İş: ${d.active_jobs}`;
+    if(d.engines&&d.engines.length){
+      $('enginesList').innerHTML=d.engines.map(e=>`
+        <div class="eng-row">
+          <div class="eng-info">
+            <div class="eng-name">${esc(e.name)}</div>
+            <div class="eng-detail">${esc(shortDetail(e.detail))}</div>
+          </div>
+          <span class="badge ${e.ready?'b-done':'b-failed'}">${e.ready?'Hazır':'Yok'}</span>
+        </div>
+      `).join('');
+    }
+    return true;
+  }catch(e){
+    $('dot').classList.remove('on');
+    $('statusTxt').textContent='PC Kapalı';
+    $('subInfo').textContent='PC uykuda veya sunucu kapalı';
+    return false;
+  }
+}
+
+async function loadJobs(){
+  try{
+    const r=await fetch('/api/jobs');
+    if(!r.ok)return;
+    const d=await r.json();
+    const jobs=d.jobs||[];
+
+    const badge=$('jobsBadge');
+    const activeCount=jobs.filter(j=>j.status==='queued'||j.status==='running').length;
+    if(jobs.length>0){
+      badge.textContent=activeCount>0?activeCount:jobs.length;
+      badge.classList.remove('hidden');
+    }else{
+      badge.classList.add('hidden');
+    }
+
+    const justFinished=jobs.find(j=>trackingJobIds.has(j.id)&&j.status==='done');
+    if(justFinished){
+      trackingJobIds.delete(justFinished.id);
+      const rb=$('readyBanner');
+      rb.innerHTML=`
+        <h3>Dönüşüm Hazır!</h3>
+        <p><b>${esc(justFinished.output_name||justFinished.input_name)}</b> (${esc(justFinished.output_size||'')}) · ${justFinished.duration_ms?(justFinished.duration_ms/1000).toFixed(1)+'s':''}</p>
+        <div class="row">
+          <a class="btn btn-ok btn-sm" href="/api/jobs/${justFinished.id}/download">İndir</a>
+          ${navigator.share?`<button class="btn btn-ghost btn-sm" onclick="shareJob('${justFinished.id}','${(justFinished.output_name||'dosya').replace(/'/g,'')}')">Paylaş</button>`:''}
+          <button class="btn btn-ghost btn-sm" onclick="document.getElementById('readyBanner').classList.add('hidden')">Kapat</button>
+        </div>
+      `;
+      rb.classList.remove('hidden');
+    }
+
+    const list=$('jobsList');
+    if(!jobs.length){list.innerHTML='Henüz mobil iş yok.';return;}
+    list.innerHTML=jobs.map(j=>{
+      const stTxt={queued:'Sırada',running:'Dönüştürülüyor...',done:'Hazır',failed:'Hata'}[j.status]||j.status;
+      const ms=j.duration_ms?` · ${(j.duration_ms/1000).toFixed(1)}s`:'';
+      const eng=j.engine_used?` · ${j.engine_used}`:'';
+      const out=j.output_name?` → ${j.output_name} (${j.output_size||''})`:'';
+      const btns=j.status==='done'
+        ? `<a class="btn btn-ok btn-sm" href="/api/jobs/${j.id}/download">İndir</a>
+           ${navigator.share?`<button class="btn btn-ghost btn-sm" onclick="shareJob('${j.id}','${(j.output_name||'dosya').replace(/'/g,'')}')">Paylaş</button>`:''}`
+        : '';
+      return `<div class="job">
+        <div class="job-top"><div class="job-name">${esc(j.input_name)}</div><span class="badge b-${j.status}">${stTxt}</span></div>
+        <div class="meta">${j.created_at} · ${j.input_size} → ${j.target_format}${j.use_vlm?' · AI':''}${esc(eng)}${ms}${esc(out)}</div>
+        ${j.error?`<div class="err-txt">${esc(j.error)}</div>`:''}
+        <div class="row">${btns}<button class="btn btn-ghost btn-sm" onclick="delJob('${j.id}')">Sil</button></div>
+      </div>`;
+    }).join('');
+  }catch(e){}
+}
+
+async function shareJob(id,name){
+  try{
+    const r=await fetch(`/api/jobs/${id}/download`);
+    const blob=await r.blob();
+    const file=new File([blob],name,{type:blob.type||'application/octet-stream'});
+    await navigator.share({files:[file],title:name});
+  }catch(e){toast('Paylaşım iptal edildi');}
+}
+
+async function delJob(id){
+  await fetch(`/api/jobs/${id}`,{method:'DELETE'});
+  loadJobs();
+}
+
+async function clearAllJobs(){
+  await fetch('/api/jobs/clear',{method:'POST'});
+  $('readyBanner').classList.add('hidden');
+  loadJobs();
+  toast('Tüm mobil işler temizlendi');
+}
+
+function esc(s){return String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));}
+
+async function refreshAll(){if(await checkStatus())loadJobs();}
+refreshAll();
+setInterval(loadJobs,1800);
+setInterval(checkStatus,9000);
+</script>
+</body>
+</html>

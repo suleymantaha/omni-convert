@@ -146,7 +146,7 @@ fn open_ocr_language_settings(on_log: &dyn Fn(String)) -> Result<String> {
     on_log("Windows Dil & OCR ayarları açılıyor...".into());
     #[cfg(windows)]
     {
-        open::that("ms-settings:regionlanguage")
+        open::that_detached("ms-settings:regionlanguage")
             .context("Windows Dil ayarları açılamadı")?;
     }
     Ok("Windows Ayarları açıldı: Türkçe → Seçenekler → Optik Karakter Tanıma paketini ekleyin, ardından 'Yeniden Tara'ya tıklayın.".into())
@@ -179,6 +179,7 @@ fn run_winget_install(pkg_id: &str, display_name: &str, on_log: &dyn Fn(String))
     let mut child = cmd
         .spawn()
         .with_context(|| format!("winget başlatılamadı: {pkg_id}"))?;
+    let _pid_guard = crate::core::sys::ChildGuard::track(child.id());
 
     let mut last_line = String::new();
     if let Some(stdout) = child.stdout.take() {
@@ -233,6 +234,7 @@ fn pull_ollama_model(model: &str, on_log: &dyn Fn(String)) -> Result<String> {
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().context("ollama pull başlatılamadı")?;
+    let _pid_guard = crate::core::sys::ChildGuard::track(child.id());
     if let Some(stderr) = child.stderr.take() {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             let clean = line.trim();

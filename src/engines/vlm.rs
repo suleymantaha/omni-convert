@@ -97,6 +97,19 @@ pub fn unload_model(cfg: &VlmConfig) -> Result<()> {
     Ok(())
 }
 
+/// Uygulama kapanırken beklemeden VRAM boşaltmayı dener (kısa zaman aşımı).
+pub fn unload_model_fast(cfg: &VlmConfig) -> Result<()> {
+    let payload = json!({
+        "model": cfg.model.trim(),
+        "prompt": "",
+        "stream": false,
+        "keep_alive": 0
+    });
+    let body = serde_json::to_string(&payload)?;
+    let _ = http_request(&cfg.endpoint, "POST", "/api/generate", Some(&body), 2)?;
+    Ok(())
+}
+
 /// Tek bir görsel grubunu yerel Qwen3-VL / Ollama modeliyle işler.
 pub fn infer_images(
     cfg: &VlmConfig,
@@ -227,7 +240,7 @@ fn build_prompt(cfg: &VlmConfig, target: FileFormat) -> String {
             "Bu belgedeki görünen bilgileri kısa ve geçerli UTF-8 JSON olarak çıkar. Olmayan alanları ekleme, açıklama yazma."
         }
         FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
-            "Bu görseldeki tabloyu/verileri oku ve SADECE geçerli JSON nesne dizisi ([{\"sutun1\": \"deger1\", ...}]) olarak döndür. Başka hiçbir açıklama veya markdown kod bloğu yazma."
+            "Bu görseldeki tablonun TÜM satırlarını oku (hiçbir satırı atlama) ve SADECE şu biçimde geçerli UTF-8 JSON nesnesi döndür: {\"rows\": [{\"<sütun1>\": \"<değer1>\", ...}, ...]}. Başlık satırını anahtar olarak kullan; açıklama veya markdown kod bloğu yazma."
         }
         FileFormat::Md | FileFormat::Docx | FileFormat::Html | FileFormat::Pptx => {
             "Bu belgeyi okuma sırasını koruyarak temiz Markdown olarak aktar. Başlıkları (#, ##), madde işaretlerini (-) ve tabloları Markdown tablo sözdizimiyle (| sütun |) birebir koru. Türkçe karakterleri doğru yaz. Ek açıklama ekleme."

@@ -19,6 +19,16 @@ pub struct SlideTextBox {
 }
 
 #[derive(Debug, Clone)]
+pub struct SlideTextRun {
+    pub text: String,
+    pub font_size_pt: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub color_hex: String, // "RRGGBB"
+    pub font_name: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct SlideTextLine {
     pub text: String,
     pub font_size_pt: f64,
@@ -26,6 +36,8 @@ pub struct SlideTextLine {
     pub italic: bool,
     pub color_hex: String, // "RRGGBB"
     pub font_name: String,
+    /// Satır içi farklı stiller (kalın/italik/renk); boşsa yukarıdaki alanlar tek run olarak kullanılır
+    pub runs: Vec<SlideTextRun>,
 }
 
 #[derive(Debug, Clone)]
@@ -374,33 +386,75 @@ pub fn write_pptx(output: &Path, slides: &[SlideSpec], aspect: SlideAspect) -> R
             if tb.lines.is_empty() {
                 continue;
             }
-            let x = ((off_x_pt + tb.x_pt * fit_scale) * EMU_PER_PT).round().max(0.0) as i64;
-            let y = ((off_y_pt + tb.y_pt * fit_scale) * EMU_PER_PT).round().max(0.0) as i64;
-            let cx = ((tb.w_pt * fit_scale).max(24.0) * EMU_PER_PT).round() as i64;
-            let cy = ((tb.h_pt * fit_scale).max(16.0) * EMU_PER_PT).round() as i64;
+            let raw_x_pt = (off_x_pt + tb.x_pt * fit_scale).max(0.0);
+            let raw_y_pt = (off_y_pt + tb.y_pt * fit_scale).max(0.0);
+            let raw_w_pt = (tb.w_pt * fit_scale).max(20.0);
+            let raw_h_pt = (tb.h_pt * fit_scale).max(14.0);
+
+            // Font metrik farkı yüzünden erken satır kırılmasını önlemek için güvenli sağ marj
+            let pad_w_pt = (raw_w_pt * 0.14).max(16.0);
+            let final_w_pt = (raw_w_pt + pad_w_pt).min((base_w_pt - raw_x_pt).max(raw_w_pt));
+            let final_h_pt = (raw_h_pt * 1.12).max(raw_h_pt + 4.0);
+
+            let x = (raw_x_pt * EMU_PER_PT).round() as i64;
+            let y = (raw_y_pt * EMU_PER_PT).round() as i64;
+            let cx = (final_w_pt * EMU_PER_PT).round() as i64;
+            let cy = (final_h_pt * EMU_PER_PT).round() as i64;
 
             let mut paras_xml = String::new();
             for line in &tb.lines {
-                let sz = ((line.font_size_pt * fit_scale).clamp(6.0, 96.0) * 100.0).round() as i64;
-                let b_attr = if line.bold { " b=\"1\"" } else { "" };
-                let i_attr = if line.italic { " i=\"1\"" } else { "" };
-                let color = sanitize_hex_color(&line.color_hex);
-                let font = xml_escape(&clean_font_name(&line.font_name));
-                let txt = xml_escape(&line.text);
-                paras_xml.push_str(&format!(
-                    r#"            <a:p>
-              <a:pPr algn="l"><a:lnSpc><a:spcPct val="115000"/></a:lnSpc></a:pPr>
-              <a:r>
+                let mut runs_xml = String::new();
+                if !line.runs.is_empty() {
+                    for run in &line.runs {
+                        if run.text.is_empty() {
+                            continue;
+                        }
+                        let sz = ((run.font_size_pt * fit_scale).clamp(6.0, 96.0) * 100.0).round() as i64;
+                        let b_attr = if run.bold { " b=\"1\"" } else { "" };
+                        let i_attr = if run.italic { " i=\"1\"" } else { "" };
+                        let color = sanitize_hex_color(&run.color_hex);
+                        let font = xml_escape(&clean_font_name(&run.font_name));
+                        let txt = xml_escape(&run.text);
+                        runs_xml.push_str(&format!(
+                            r#"              <a:r>
                 <a:rPr lang="tr-TR" sz="{sz}"{b_attr}{i_attr} dirty="0">
                   <a:solidFill><a:srgbClr val="{color}"/></a:solidFill>
                   <a:latin typeface="{font}"/>
                 </a:rPr>
                 <a:t>{txt}</a:t>
               </a:r>
-            </a:p>
+"#
+                        ));
+                    }
+                } else {
+                    let sz = ((line.font_size_pt * fit_scale).clamp(6.0, 96.0) * 100.0).round() as i64;
+                    let b_attr = if line.bold { " b=\"1\"" } else { "" };
+                    let i_attr = if line.italic { " i=\"1\"" } else { "" };
+                    let color = sanitize_hex_color(&line.color_hex);
+                    let font = xml_escape(&clean_font_name(&line.font_name));
+                    let txt = xml_escape(&line.text);
+                    runs_xml.push_str(&format!(
+                        r#"              <a:r>
+                <a:rPr lang="tr-TR" sz="{sz}"{b_attr}{i_attr} dirty="0">
+                  <a:solidFill><a:srgbClr val="{color}"/></a:solidFill>
+                  <a:latin typeface="{font}"/>
+                </a:rPr>
+                <a:t>{txt}</a:t>
+              </a:r>
+"#
+                    ));
+                }
+
+                paras_xml.push_str(&format!(
+                    r#"            <a:p>
+              <a:pPr algn="l"><a:lnSpc><a:spcPct val="108000"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft></a:pPr>
+{runs_xml}            </a:p>
 "#
                 ));
             }
+
+            let is_single_short = tb.lines.len() == 1 && tb.lines[0].text.chars().count() <= 45;
+            let wrap_attr = if is_single_short { "none" } else { "square" };
 
             sp_tree.push_str(&format!(
                 r#"      <p:sp>
@@ -415,8 +469,8 @@ pub fn write_pptx(output: &Path, slides: &[SlideSpec], aspect: SlideAspect) -> R
           <a:noFill/>
         </p:spPr>
         <p:txBody>
-          <a:bodyPr wrap="square" lIns="25400" rIns="25400" tIns="12700" bIns="12700">
-            <a:spAutoFit/>
+          <a:bodyPr wrap="{wrap_attr}" lIns="0" rIns="0" tIns="0" bIns="0" anchor="t">
+            <a:noAutofit/>
           </a:bodyPr>
           <a:lstStyle/>
 {paras_xml}        </p:txBody>
@@ -585,6 +639,7 @@ pub fn text_to_slides(text: &str, max_chars_per_slide: usize) -> Vec<SlideSpec> 
                     italic: false,
                     color_hex: "1B365D".into(),
                     font_name: "Segoe UI".into(),
+                    runs: Vec::new(),
                 }],
             });
             y += 74.0;
@@ -598,6 +653,7 @@ pub fn text_to_slides(text: &str, max_chars_per_slide: usize) -> Vec<SlideSpec> 
                 italic: false,
                 color_hex: "222222".into(),
                 font_name: "Segoe UI".into(),
+                runs: Vec::new(),
             })
             .collect();
         if !body_lines.is_empty() {
@@ -842,12 +898,30 @@ fn sanitize_hex_color(hex: &str) -> String {
 fn clean_font_name(name: &str) -> String {
     let trimmed = name.trim();
     let after_plus = trimmed.split('+').last().unwrap_or(trimmed);
-    if after_plus.is_empty() {
-        "Segoe UI".to_string()
-    } else if after_plus.contains("Bold") {
-        after_plus.replace("-Bold", "").replace("Bold", "").trim().to_string()
-    } else {
-        after_plus.to_string()
+    let base = after_plus
+        .replace(",BoldItalic", "")
+        .replace(",Bold", "")
+        .replace(",Italic", "")
+        .replace("-BoldItalic", "")
+        .replace("-BoldOblique", "")
+        .replace("-Bold", "")
+        .replace("-Italic", "")
+        .replace("-Oblique", "")
+        .replace("-Regular", "")
+        .replace("BoldMT", "")
+        .replace("ItalicMT", "")
+        .replace("PSMT", "")
+        .replace("MT", "");
+    let cleaned = base.trim_matches(['-', ',', ' ']);
+    match cleaned.to_ascii_lowercase().as_str() {
+        "" => "Arial".to_string(),
+        "arial" | "helvetica" | "helveticaneue" => "Arial".to_string(),
+        "timesnewroman" | "times" => "Times New Roman".to_string(),
+        "couriernew" | "courier" => "Courier New".to_string(),
+        "calibri" => "Calibri".to_string(),
+        "cambria" => "Cambria".to_string(),
+        "segoeui" => "Segoe UI".to_string(),
+        _ => cleaned.to_string(),
     }
 }
 
@@ -971,3 +1045,16 @@ const PPTX_NOTES_MASTER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" stan
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
   <p:notesStyle><a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle>
 </p:notesMaster>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_pdf_subset_font_names() {
+        assert_eq!(clean_font_name("ABCDEE+Arial-BoldMT"), "Arial");
+        assert_eq!(clean_font_name("XYZ+Helvetica-Oblique"), "Arial");
+        assert_eq!(clean_font_name("BCDEEE+TimesNewRomanPSMT"), "Times New Roman");
+        assert_eq!(clean_font_name("Calibri,Bold"), "Calibri");
+    }
+}

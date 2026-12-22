@@ -10,15 +10,17 @@ use crate::engines::external::{convert_with_libreoffice, convert_with_pandoc, ht
 use crate::converters::image_ops::{convert_image, load_and_transform, save_image};
 use crate::engines::office_com::{convert_with_excel, convert_with_powerpoint, convert_with_word};
 use crate::converters::ooxml_reader::{read_docx, read_odf_text, read_pptx, read_spreadsheet, SheetData};
-use crate::converters::ooxml_writer::{text_to_slides, write_docx_from_text, write_pptx, write_xlsx, SlideSpec};
+use crate::converters::ooxml_writer::{
+    text_to_slides, write_docx_from_text, write_pptx, write_xlsx, xml_escape, SlideSpec,
+};
 use crate::converters::pdf_to_pptx::{convert_pdf_to_pptx, extract_pdf_text_smart, render_pdf_to_images};
 use crate::converters::pdf_tools::images_to_pdf;
 use crate::converters::table_extract::{pdf_pages_to_sheets, structure_pages_as_markdown};
 use crate::engines::ocr::ocr_image_single;
 use crate::engines::vlm::{self, VlmUnloadGuard};
 use crate::core::types::{
-    resolve_output_path, ConversionOptions, ConversionResult, EnginePreference, FileFormat,
-    HistoryEntry,
+    resolve_output_path, validate_page_spec, ConversionOptions, ConversionResult, EnginePreference,
+    FileFormat, HistoryEntry,
 };
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
@@ -38,16 +40,15 @@ pub fn convert_file(
         .ok_or_else(|| anyhow!("Desteklenmeyen kaynak dosya uzantısı: {}", input.display()))?;
 
     let mut notes = Vec::new();
-    let res = route_conversion(engines, input, src, target, opts, &mut notes);
+    let res = if let Err(err) = validate_page_spec(&opts.page_range) {
+        Err(err)
+    } else {
+        route_conversion(engines, input, src, target, opts, &mut notes)
+    };
 
     let duration_ms = start.elapsed().as_millis();
     match res {
         Ok((outputs, engine_used)) => {
-            if opts.open_after {
-                if let Some(first) = outputs.first() {
-                    let _ = open::that(first);
-                }
-            }
             append_history(HistoryEntry {
                 id: uuid::Uuid::new_v4().to_string(),
                 timestamp: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -59,6 +60,11 @@ pub fn convert_file(
                 success: true,
                 message: notes.join(" · "),
             });
+            if opts.open_after {
+                if let Some(first) = outputs.first() {
+                    crate::core::sys::open_path_safe(first);
+                }
+            }
             Ok(ConversionResult {
                 input: input.to_path_buf(),
                 target,
@@ -276,7 +282,10 @@ fn route_from_pdf(
                     std::fs::write(&out, text_to_rtf(&combined))?;
                     Ok((vec![out], format!("{ext_eng} + Saf Rust RTF")))
                 }
-                _ => Err(anyhow!("Bu hedef için Word COM veya LibreOffice gerekiyor")),
+                FileFormat::Doc | FileFormat::Odt => {
+                    pdf_text_to_legacy_doc(engines, &out, title, &combined, &ext_eng, target, opts)
+                }
+                _ => Err(anyhow!("PDF → {} için Microsoft Word veya LibreOffice gerekli", target.label_tr())),
             }
         }
         FileFormat::Xlsx | FileFormat::Csv | FileFormat::Tsv => {
@@ -571,18 +580,20 @@ fn route_from_markup_or_text(
         }
         FileFormat::Pdf => {
             if engines.edge_or_chrome.is_some() {
-                let tmp_html = std::env::temp_dir().join(format!("omni_{}.html", uuid::Uuid::new_v4()));
+                let (tmp_dir, tmp_html) = temp_named_html(title)?;
                 let html = match src {
                     FileFormat::Md => markdown_to_html_page(&text, title),
                     FileFormat::Txt => plain_text_to_html_page(&text, title),
                     FileFormat::Svg => format!(
-                        r#"<!DOCTYPE html><html><body style="margin:0;display:flex;justify-content:center;align-items:center">{text}</body></html>"#
+                        r#"<!DOCTYPE html><html><head><meta charset="utf-8"/><title>{}</title></head><body style="margin:0;display:flex;justify-content:center;align-items:center">{text}</body></html>"#,
+                        xml_escape(title)
                     ),
+                    FileFormat::Html => ensure_html_title(&text, title),
                     _ => text,
                 };
                 std::fs::write(&tmp_html, html)?;
                 let res = html_to_pdf_browser(engines, &tmp_html, &out);
-                let _ = std::fs::remove_file(&tmp_html);
+                let _ = std::fs::remove_dir_all(&tmp_dir);
                 if res.is_ok() {
                     return Ok((vec![out], "Edge/Chrome Headless".into()));
                 }
@@ -638,13 +649,14 @@ fn route_from_markup_or_text(
         t if t.is_image() && src == FileFormat::Svg => {
             // SVG -> PDF -> tek görsel (orijinal dosya adını korur!)
             let tmp_pdf = std::env::temp_dir().join(format!("omni_svg_{}.pdf", uuid::Uuid::new_v4()));
-            let tmp_html = std::env::temp_dir().join(format!("omni_svg_{}.html", uuid::Uuid::new_v4()));
+            let (tmp_dir, tmp_html) = temp_named_html(title)?;
             let html = format!(
-                r#"<!DOCTYPE html><html><body style="margin:0;background:white;display:flex;justify-content:center;align-items:center">{text}</body></html>"#
+                r#"<!DOCTYPE html><html><head><meta charset="utf-8"/><title>{}</title></head><body style="margin:0;background:white;display:flex;justify-content:center;align-items:center">{text}</body></html>"#,
+                xml_escape(title)
             );
             std::fs::write(&tmp_html, html)?;
             let pdf_res = html_to_pdf_browser(engines, &tmp_html, &tmp_pdf);
-            let _ = std::fs::remove_file(&tmp_html);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             pdf_res?;
             let res = render_pdf_pages_with_stem(engines, &tmp_pdf, t, opts, notes, title, true);
             let _ = std::fs::remove_file(&tmp_pdf);
@@ -803,10 +815,10 @@ fn write_sheets_to_target(
         }
         FileFormat::Pdf => {
             let html = sheet_to_html_page(sheets, title);
-            let tmp = std::env::temp_dir().join(format!("omni_tbl_{}.html", uuid::Uuid::new_v4()));
+            let (tmp_dir, tmp) = temp_named_html(title)?;
             std::fs::write(&tmp, html)?;
             let res = html_to_pdf_browser(engines, &tmp, out);
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             res?;
             Ok((vec![out.to_path_buf()], "Edge/Chrome Headless".into()))
         }
@@ -856,10 +868,10 @@ fn write_extracted_doc(
             Ok((vec![out], "Saf Rust OOXML".into()))
         }
         FileFormat::Pdf => {
-            let tmp = std::env::temp_dir().join(format!("omni_ex_{}.html", uuid::Uuid::new_v4()));
+            let (tmp_dir, tmp) = temp_named_html(&doc.title)?;
             std::fs::write(&tmp, markdown_to_html_page(&doc.to_markdown(), &doc.title))?;
             let res = html_to_pdf_browser(engines, &tmp, &out);
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             res?;
             Ok((vec![out], "Edge/Chrome Headless".into()))
         }
@@ -1168,7 +1180,8 @@ fn write_vlm_table_output(
             format!("Sayfa_{}", idx + 1)
         };
         if let Ok(val) = serde_json::from_str::<serde_json::Value>(txt) {
-            let mut sh = json_to_sheets(&val, &name);
+            let normalized = unwrap_single_array(val);
+            let mut sh = json_to_sheets(&normalized, &name);
             all_sheets.append(&mut sh);
         } else {
             let (mut sh, _) = pdf_pages_to_sheets(&[(idx + 1, txt.clone())]);
@@ -1188,4 +1201,125 @@ fn write_vlm_table_output(
         write_sheet_to_csv(out, &all_sheets[0], delim)?;
     }
     Ok(())
+}
+
+fn pdf_text_to_legacy_doc(
+    engines: &DetectedEngines,
+    out: &Path,
+    title: &str,
+    combined_md: &str,
+    ext_eng: &str,
+    target: FileFormat,
+    opts: &ConversionOptions,
+) -> Result<(Vec<PathBuf>, String)> {
+    let tmp_dir = std::env::temp_dir().join(format!("omni_pdfdoc_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir)?;
+    let safe_stem = sanitize_temp_stem(title);
+    let tmp_docx = tmp_dir.join(format!("{safe_stem}.docx"));
+    let res = (|| -> Result<(Vec<PathBuf>, String)> {
+        write_docx_from_text(&tmp_docx, title, combined_md)?;
+        if engines.has_word_com
+            && convert_with_word(&tmp_docx, out, target, opts.timeout_secs).is_ok()
+        {
+            return Ok((
+                vec![out.to_path_buf()],
+                format!("{ext_eng} + Saf Rust DOCX + Microsoft Word COM"),
+            ));
+        }
+        if engines.libreoffice.is_some() {
+            if let Some(parent) = out.parent() {
+                if let Ok(lo_out) =
+                    convert_with_libreoffice(engines, &tmp_docx, parent, target.ext())
+                {
+                    if lo_out != out {
+                        let _ = std::fs::rename(&lo_out, out);
+                    }
+                    return Ok((
+                        vec![out.to_path_buf()],
+                        format!("{ext_eng} + Saf Rust DOCX + LibreOffice Headless"),
+                    ));
+                }
+            }
+        }
+        Err(anyhow!(
+            "PDF → {} için Microsoft Word veya LibreOffice gerekli",
+            target.label_tr()
+        ))
+    })();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+fn sanitize_temp_stem(stem: &str) -> String {
+    let cleaned: String = stem
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "belge".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn temp_named_html(stem: &str) -> Result<(PathBuf, PathBuf)> {
+    let tmp_dir = std::env::temp_dir().join(format!("omni_html_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir)?;
+    let tmp_html = tmp_dir.join(format!("{}.html", sanitize_temp_stem(stem)));
+    Ok((tmp_dir, tmp_html))
+}
+
+fn ensure_html_title(html: &str, stem: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    if lower.contains("<title") {
+        return html.to_string();
+    }
+    let title_tag = format!("<title>{}</title>", xml_escape(stem));
+    if let Some(pos) = lower.find("<head>") {
+        let insert_at = pos + "<head>".len();
+        return format!("{}{title_tag}{}", &html[..insert_at], &html[insert_at..]);
+    }
+    format!("{title_tag}\n{html}")
+}
+
+fn unwrap_single_array(v: serde_json::Value) -> serde_json::Value {
+    if let serde_json::Value::Object(map) = v {
+        if map.len() == 1 && map.values().next().is_some_and(serde_json::Value::is_array) {
+            if let Some((_, arr)) = map.into_iter().next() {
+                return arr;
+            }
+            return serde_json::Value::Array(Vec::new());
+        }
+        return serde_json::Value::Object(map);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unwraps_single_key_array_object() {
+        let obj = serde_json::json!({"rows": [{"a": 1}, {"a": 2}]});
+        let unwrapped = unwrap_single_array(obj);
+        assert_eq!(unwrapped.as_array().map(|a| a.len()), Some(2));
+
+        let arr = serde_json::json!([{"a": 1}]);
+        assert_eq!(unwrap_single_array(arr.clone()), arr);
+    }
+
+    #[test]
+    fn injects_title_into_untitled_html() {
+        let html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"/></head><body>x</body></html>";
+        let with_title = ensure_html_title(html, "Rapor & Özet");
+        assert!(with_title.contains("<title>Rapor &amp; Özet</title>"));
+
+        let already = "<html><head><title>Var</title></head><body></body></html>";
+        assert_eq!(ensure_html_title(already, "Yeni"), already);
+    }
 }

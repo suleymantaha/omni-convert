@@ -23,6 +23,7 @@ enum Tab {
     Convert,
     PdfTools,
     Watch,
+    Mobile,
     History,
     Settings,
 }
@@ -140,11 +141,16 @@ pub fn run_gui() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "OmniConvert",
         options,
         Box::new(|cc| Ok(Box::new(OmniApp::new(cc)))),
-    )
+    );
+    crate::core::sys::kill_all_children();
+    if res.is_ok() {
+        std::process::exit(0);
+    }
+    res
 }
 
 struct OmniApp {
@@ -186,6 +192,7 @@ struct OmniApp {
     install_log: String,
     install_rx: Option<Receiver<InstallMsg>>,
     logo_tex: Option<egui::TextureHandle>,
+    mobile: crate::ui::mobile_tab::MobileTabState,
 }
 
 enum InstallMsg {
@@ -208,6 +215,7 @@ impl OmniApp {
         let history = load_history();
         let ctx_menu_registered = is_registered();
         let logo_tex = load_logo_texture(&cc.egui_ctx);
+        let mobile = crate::ui::mobile_tab::MobileTabState::new(&config, &engines);
 
         Self {
             tab: Tab::Convert,
@@ -245,6 +253,7 @@ impl OmniApp {
             install_log: String::new(),
             install_rx: None,
             logo_tex,
+            mobile,
         }
     }
 
@@ -331,6 +340,9 @@ impl OmniApp {
         self.worker_rx = Some(rx);
 
         let mut opts = self.config.default_options.clone();
+        // Çoklu/klasör dönüşümünde her dosya için ayrı PowerPoint/Word açıp kilitlenmeyi önle;
+        // "Bitince aç" işlemi yalnızca tüm kuyruk tamamlandığında bir kez çalıştırılır.
+        opts.open_after = false;
         opts.vlm = self.config.vlm.clone();
         let target = self.target_format;
         let engines = self.engines.clone();
@@ -417,6 +429,17 @@ impl OmniApp {
             };
             self.status_is_error = err_c > 0 && ok_c == 0;
             self.history = load_history();
+            if self.config.default_options.open_after && ok_c > 0 {
+                let all_outputs: Vec<PathBuf> = self
+                    .queue
+                    .iter()
+                    .filter_map(|q| match &q.status {
+                        JobStatus::Done { outputs, .. } => outputs.first().cloned(),
+                        _ => None,
+                    })
+                    .collect();
+                crate::core::sys::open_after_batch(&all_outputs);
+            }
         }
 
         if let Some(ref rx) = self.watch_rx {
@@ -561,6 +584,7 @@ impl OmniApp {
                     (Tab::Convert, "Dönüştür", NavIcon::Convert),
                     (Tab::PdfTools, "PDF Araçları", NavIcon::Pdf),
                     (Tab::Watch, "Klasör İzleyici", NavIcon::Watch),
+                    (Tab::Mobile, "Mobil Erişim", NavIcon::Mobile),
                     (Tab::History, "Geçmiş", NavIcon::History),
                     (Tab::Settings, "Ayarlar & Motorlar", NavIcon::Settings),
                 ];
@@ -1090,7 +1114,7 @@ impl OmniApp {
                             self.queue.remove(i);
                         }
                         if let Some(p) = open_path {
-                            let _ = open::that(p);
+                            open_non_blocking(p);
                         }
                     });
             });
@@ -1329,7 +1353,10 @@ impl OmniApp {
                     });
                     cols[1].add_space(6.0);
                     cols[1].horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.config.default_options.open_after, "Bitince aç");
+                        ui.checkbox(&mut self.config.default_options.open_after, "Bitince aç")
+                            .on_hover_text(
+                                "Tek dosyada çıktıyı, çoklu/klasör dönüşümünde çıktı klasörünü bir kez açar",
+                            );
                         ui.checkbox(&mut self.config.default_options.grayscale, "Gri ton");
                         ui.checkbox(
                             &mut self.config.default_options.create_subfolder,
@@ -1446,7 +1473,7 @@ impl OmniApp {
                                             out.display()
                                         );
                                         self.pdf_tool_err = false;
-                                        let _ = open::that(&out);
+                                        open_non_blocking(out);
                                     }
                                     Err(e) => {
                                         self.pdf_tool_msg = format!("Hata: {e:#}");
@@ -1690,7 +1717,7 @@ impl OmniApp {
                                             out.display()
                                         );
                                         self.pdf_tool_err = false;
-                                        let _ = open::that(&out);
+                                        open_non_blocking(out);
                                     }
                                     Err(e) => {
                                         self.pdf_tool_msg = format!("Hata: {e:#}");
@@ -1951,7 +1978,7 @@ impl OmniApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if let Some(first) = h.output_paths.first() {
                                 if secondary_btn(ui, "Aç", pal, Vec2::new(50.0, 28.0)).clicked() {
-                                    let _ = open::that(first);
+                                    open_non_blocking(PathBuf::from(first));
                                 }
                             }
                         });
@@ -2451,9 +2478,24 @@ impl eframe::App for OmniApp {
                 Tab::Convert => self.draw_convert_tab(ui, ctx, pal),
                 Tab::PdfTools => self.draw_pdf_tools_tab(ui, pal),
                 Tab::Watch => self.draw_watch_tab(ui, pal),
+                Tab::Mobile => {
+                    let dark = self.config.dark_mode;
+                    self.mobile.draw(ui, ctx, &mut self.config, &self.engines, dark);
+                }
                 Tab::History => self.draw_history_tab(ui, pal),
                 Tab::Settings => self.draw_settings_tab(ui, pal),
             });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let _ = save_config(&self.config);
+        self.mobile.stop_server();
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.watch_stop.store(true, Ordering::Relaxed);
+        crate::core::sys::kill_all_children();
+        if self.config.vlm.enabled {
+            let _ = crate::engines::vlm::unload_model_fast(&self.config.vlm);
+        }
     }
 }
 
@@ -2560,6 +2602,7 @@ enum NavIcon {
     Convert,
     Pdf,
     Watch,
+    Mobile,
     History,
     Settings,
 }
@@ -2579,6 +2622,11 @@ fn draw_nav_icon(p: &egui::Painter, c: Pos2, icon: NavIcon, color: Color32) {
             p.rect_stroke(r, Rounding::same(2.5), st);
             p.line_segment([Pos2::new(r.left(), r.top() + 1.0), Pos2::new(r.left() + 6.0, r.top() - 2.0)], st);
             p.circle_stroke(Pos2::new(c.x, c.y + 0.5), 2.3, st);
+        }
+        NavIcon::Mobile => {
+            let r = Rect::from_center_size(c, Vec2::new(10.0, 16.0));
+            p.rect_stroke(r, Rounding::same(2.2), st);
+            p.circle_filled(Pos2::new(c.x, r.bottom() - 2.6), 1.1, color);
         }
         NavIcon::History => {
             p.circle_stroke(c, 7.0, st);
@@ -2756,4 +2804,8 @@ fn apply_visuals(ctx: &egui::Context, pal: Palette, dark: bool) {
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(12.0, 6.0);
     ctx.set_style(style);
+}
+
+fn open_non_blocking(path: PathBuf) {
+    crate::core::sys::open_path_safe(&path);
 }

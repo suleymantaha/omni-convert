@@ -48,7 +48,7 @@ Tek bir taşınabilir Windows `.exe` dosyası — kurulum gerektirmez, dosyalar�
 
 ### Seçenek 1 — Tek Tıkla Taşınabilir EXE (Önerilen)
 1. [**Releases (Sürümler)**](https://github.com/suleymantaha/omni-convert/releases/latest) sayfasına gidin.
-2. **`OmniConvert-v1.3.0-windows-x64.exe`** dosyasını indirin.
+2. **`OmniConvert-v1.3.3-windows-x64.exe`** dosyasını indirin.
 3. Çift tıklayarak doğrudan çalıştırın! *(İsteğe bağlı olarak Windows masaüstü kısayolu ve sağ tık menüsünü uygulama içindeki **Ayarlar & Motorlar** sekmesinden ekleyebilirsiniz.)*
 
 ### Seçenek 2 — PowerShell ile Hızlı Kurulum
@@ -132,6 +132,12 @@ omni-convert rotate-pdf a.pdf --deg 90 -o donmus.pdf
 omni-convert compress-pdf a.pdf -o kucuk.pdf
 omni-convert images-to-pdf g1.png g2.jpg -o album.pdf
 omni-convert info a.pdf
+
+# Opsiyonel motor kurulumu ve Yerel AI / VLM
+omni-convert install list
+omni-convert install pandoc
+omni-convert vlm status
+omni-convert convert "fatura.png" --to json --vlm
 ```
 
 Tüm parametreler ve örnekler için [`docs/USAGE.md`](docs/USAGE.md) belgesine göz atın.
